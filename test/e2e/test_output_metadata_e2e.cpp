@@ -19,6 +19,8 @@
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
+#include <exception>
 #include <filesystem>
 #include <haze/haze.h>
 #include <haze/haze_types.h>
@@ -63,7 +65,7 @@ struct AddFlexibleAuto {
         inputs.push_back(ops::h2d_ct(ctx, ca));
         inputs.push_back(ops::h2d_ct(ctx, cb));
         auto out = ops::add(ctx, inputs[0], inputs[1]);
-        return {std::move(ref), std::move(out), std::move(inputs)};
+        return {.ref = std::move(ref), .out = std::move(out), .inputs = std::move(inputs)};
     }
 };
 
@@ -90,7 +92,7 @@ struct ScalarMultFixedManual {
         std::vector<ops::Ct> inputs;
         inputs.push_back(ops::h2d_ct(ctx, cx));
         auto out = ops::mult_scalar(ctx, inputs[0], pt_k);
-        return {std::move(ref), std::move(out), std::move(inputs)};
+        return {.ref = std::move(ref), .out = std::move(out), .inputs = std::move(inputs)};
     }
 };
 
@@ -105,7 +107,7 @@ struct ScalarMultRescaledFixedManual : ScalarMultFixedManual {
         inputs.push_back(ops::h2d_ct(ctx, cx));
         inputs.push_back(ops::mult_scalar(ctx, inputs[0], pt_k));
         auto out = ops::rescale(ctx, inputs[1]);
-        return {std::move(ref), std::move(out), std::move(inputs)};
+        return {.ref = std::move(ref), .out = std::move(out), .inputs = std::move(inputs)};
     }
 };
 
@@ -153,7 +155,7 @@ Replayed replay(const Recorded &rec, const hazeOutputMetadata *metadata) {
     }
     REQUIRE(hazeFlush() == HAZE_SUCCESS);
     const fs::path probes = niobium::compiler().get_program_directory() / "serialized_probes";
-    return {read_ct(probes / (n0 + ".ct")), read_ct(probes / (n1 + ".ct"))};
+    return {.c0 = read_ct(probes / (n0 + ".ct")), .c1 = read_ct(probes / (n1 + ".ct"))};
 }
 
 // The ciphertext the owner rebuilds from the replayed files: a Clone of one of its own
