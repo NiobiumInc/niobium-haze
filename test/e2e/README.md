@@ -17,6 +17,7 @@ under `make test-sim` (in-process FHETCH simulator) and
 | `mul` (ct × ct with hybrid-keyswitch relin) | 5 | `test_openfhe_mul_e2e.cpp` |
 | `rotate` | 4 modes × slot indices {1, -2} | `test_openfhe_rotate_e2e.cpp` |
 | `basic_operations_sequential` (FIDESlib `simple.cpp` parity: cAdd + cSub + cScalar + cMul + cRot1 + cRot2) | 4 | `test_basic_operations_sequential_e2e.cpp` |
+| output metadata (`hazeSetOutputMetadata`: the replayed `.ct` decrypts and decodes from its own files; a wrong scale degree fails; the defaults without it) | add in FLEXIBLEAUTO and FIXEDMANUAL, FIXEDMANUAL scalar-mult ±rescale | `test_output_metadata_e2e.cpp` |
 
 The four scaling modes are `FIXEDMANUAL`, `FIXEDAUTO`, `FLEXIBLEAUTO`,
 `FLEXIBLEAUTOEXT`.
