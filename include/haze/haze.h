@@ -146,12 +146,14 @@ HAZE_API hazeError_t hazeOutputGroupName(const void *ptr, char *out, size_t out_
 // hazeSetOutputMetadata: record how the output that the tagged `ptr` belongs to is decoded (its
 // scale, scale degree and slots), so that the written program's ciphertext template for that
 // output carries them and a replay elsewhere yields a ciphertext its owner can decrypt and
-// decode. It applies to
-// the whole output hazeOutputGroupName names for `ptr`; a second call replaces the first. Valid
-// over hazeOutputGroupName's window, and dropped with the pending outputs at the epoch's finalize.
-// An output without it keeps the template's defaults. NULL `ptr`/`metadata` or a value outside
-// hazeOutputMetadata's ranges returns HAZE_ERROR_INVALID_VALUE; an address that is not a pending
-// output returns hazeOutputGroupName's error.
+// decode. It applies to the whole output hazeOutputGroupName names for `ptr`; a second call
+// replaces the first. Valid over hazeOutputGroupName's window, and dropped with the pending
+// outputs at the epoch's finalize. An output that is a CKKS ciphertext needs it: without it the
+// output keeps the template's defaults (scale 1, scale degree 1, 0 slots), and the replayed
+// ciphertext cannot be decoded as it is, since OpenFHE's CKKS decode divides by the slot count.
+// NULL `ptr`/`metadata` or a value outside hazeOutputMetadata's ranges returns
+// HAZE_ERROR_INVALID_VALUE; an address that is not a pending output returns hazeOutputGroupName's
+// error.
 HAZE_API hazeError_t hazeSetOutputMetadata(const void *ptr,
                                            const hazeOutputMetadata *metadata) HAZE_NOEXCEPT;
 
