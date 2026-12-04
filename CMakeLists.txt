@@ -206,6 +206,7 @@ add_library(haze_objs OBJECT
   src/core/materialize.cpp
   src/core/mrp_polymap.cpp
   src/core/mrp_registry.cpp
+  src/core/binding_labels.cpp
   src/core/output_metadata.cpp
   src/core/polynomial_io.cpp
   src/core/stream.cpp
@@ -519,6 +520,7 @@ add_executable(haze_tests
   test/test_output_metadata.cpp
   test/test_binding_labels.cpp
   test/test_mrp_registry.cpp
+  test/test_binding_label_store.cpp
   test/test_sequential_sessions.cpp
   test/test_spill_root_isolation.cpp
   # End-to-end OpenFHE-pipeline tests (real encrypt/decrypt around haze ops).

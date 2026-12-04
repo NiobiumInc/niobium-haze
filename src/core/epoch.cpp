@@ -14,15 +14,14 @@
 
 #include "common/errors.hpp"
 #include "common/handle.hpp"
-#include "common/log.hpp"
 #include "common/thread_safety.hpp"
 #include "core/allocator.hpp"
 #include "core/backend.hpp"
+#include "core/binding_labels.hpp"
 #include "core/config.hpp"
 #include "core/input_spill.hpp"
 #include "core/output_metadata.hpp"
 
-#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -506,9 +505,7 @@ EpochState::tag_h2d_mrp_input_locked(std::span<const DevAddr> addrs,
         // compute at the same addrs does not change. A throw is rolled back by the catch
         // below, and an entry left by one names a group mrp_ never records, so none can
         // label it.
-        input_groups_.insert_or_assign(name, InputGroup{.addrs = {addrs.begin(), addrs.end()},
-                                                        .value = value,
-                                                        .label = std::nullopt});
+        input_values_.insert_or_assign(name, value);
         // Last statement of the commit: every fallible step above has already
         // succeeded, so a throw here is rolled back by the catch below exactly like
         // the state it sits beside, and a successful return commits it alongside them.
@@ -538,8 +535,7 @@ EpochState::record_mrp_group_locked(std::span<const DevAddr> addrs,
     return {};
 }
 
-std::expected<void, HazeInternalError>
-EpochState::tag_pending_outputs_locked(std::unordered_map<std::string, fhetch::MRP> &exported) {
+std::expected<void, HazeInternalError> EpochState::tag_pending_outputs_locked() {
     // pending_outputs_ and poly_map_ stay in lockstep via store + invalidate,
     // so a missing binding here is a state-management bug, not recoverable.
     for (auto &[addr, name] : pending_outputs_) {
@@ -559,8 +555,6 @@ EpochState::tag_pending_outputs_locked(std::unordered_map<std::string, fhetch::M
             return std::unexpected(HazeInternalError::MissingPolyMapBinding);
         }
         fhetch::tag_output(name, it->second);
-        if (const uint64_t q = recorded_modulus_locked(addr); q != kCopyModulus)
-            exported.insert_or_assign(name, fhetch::MRP::from_pairs({{it->second, q}}));
     }
 
     // Tag each pending MRP group as a fhetch MRP output: the sole entry for its
@@ -576,27 +570,34 @@ EpochState::tag_pending_outputs_locked(std::unordered_map<std::string, fhetch::M
             record_internal_error(HazeInternalError::MissingPolyMapBinding, body.str().c_str());
             return std::unexpected(HazeInternalError::MissingPolyMapBinding);
         }
-        std::vector<std::pair<fhetch::Polynomial, uint64_t>> pairs;
-        pairs.reserve(g->addrs.size());
-        for (size_t i = 0; i < g->addrs.size(); ++i) {
-            auto it = poly_map_.find(g->addrs[i]);
-            if (it == poly_map_.end()) {
-                // Group registered but its poly_map_ binding was invalidated before materialize.
-                std::ostringstream body;
-                body << "tag_pending_outputs_locked: MRP group '" << name << "' addr 0x" << std::hex
-                     << to_uintptr(g->addrs[i]) << std::dec << " missing from poly_map_";
-                record_internal_error(HazeInternalError::MissingPolyMapBinding, body.str().c_str());
-                return std::unexpected(HazeInternalError::MissingPolyMapBinding);
-            }
-            // Polynomial copy is a shared_ptr refcount bump, not a deep clone.
-            pairs.emplace_back(it->second, g->moduli[i]);
-        }
-        auto value = fhetch::MRP::from_pairs(pairs);
-        fhetch::tag_output(name, value);
-        exported.insert_or_assign(name, std::move(value));
+        auto value = group_value_locked(name, *g);
+        if (!value)
+            return std::unexpected(value.error());
+        fhetch::tag_output(name, *value);
     }
 
     return {};
+}
+
+std::expected<fhetch::MRP, HazeInternalError>
+EpochState::group_value_locked(const std::string &name,
+                               const MrpGroupRegistry::Group &group) const {
+    std::vector<std::pair<fhetch::Polynomial, uint64_t>> pairs;
+    pairs.reserve(group.addrs.size());
+    for (size_t i = 0; i < group.addrs.size(); ++i) {
+        auto it = poly_map_.find(group.addrs[i]);
+        if (it == poly_map_.end()) {
+            // Group registered but its poly_map_ binding was invalidated before materialize.
+            std::ostringstream body;
+            body << "MRP group '" << name << "' addr 0x" << std::hex << to_uintptr(group.addrs[i])
+                 << std::dec << " missing from poly_map_";
+            record_internal_error(HazeInternalError::MissingPolyMapBinding, body.str().c_str());
+            return std::unexpected(HazeInternalError::MissingPolyMapBinding);
+        }
+        // Polynomial copy is a shared_ptr refcount bump, not a deep clone.
+        pairs.emplace_back(it->second, group.moduli[i]);
+    }
+    return fhetch::MRP::from_pairs(pairs);
 }
 
 std::expected<void, HazeInternalError> EpochState::finalize_locked(bool run_replay) {
@@ -611,14 +612,22 @@ std::expected<void, HazeInternalError> EpochState::finalize_locked(bool run_repl
         return {};
     }
 
-    std::unordered_map<std::string, fhetch::MRP> exported;
-    if (auto tagged = tag_pending_outputs_locked(exported); !tagged)
+    // Before anything is recorded, so a label set the recorder could not write whole fails the
+    // flush with the epoch intact: the labels are dropped, and the caller can label again or
+    // flush without them.
+    auto handed = resolve_labels_locked();
+    if (!handed) {
+        binding_labels().clear();
+        return std::unexpected(handed.error());
+    }
+    if (auto tagged = tag_pending_outputs_locked(); !tagged)
         return std::unexpected(tagged.error());
-    tag_labels_locked(exported);
+    hand_labels(*handed);
 
     // State always resets after materialization so the next epoch starts clean
     // on success or failure.
-    auto materialized = materialize_epoch(run_replay);
+    auto materialized = materialize_epoch(
+        run_replay, {.labelled = !handed->labels.empty(), .described = !handed->metadata.empty()});
     if (materialized.has_value()) {
         // Success only: after a failed stop the vendor recorder may still be open, and
         // releasing here would roll the address counter back under a live trace. The
@@ -700,8 +709,8 @@ void EpochState::clear_state_locked() noexcept {
     input_spill().clear_names();
     // What the pending outputs are decoded with goes with them, and so do the labels.
     output_metadata().clear();
-    input_groups_.clear();
-    output_labels_.clear();
+    input_values_.clear();
+    binding_labels().clear();
 }
 
 std::string EpochState::mrp_group_name_locked(DevAddr leading) {
@@ -747,9 +756,7 @@ EpochState::tag_declared_mrp_input_locked(std::span<const DevAddr> addrs,
             clear_state_locked();
             return declared;
         }
-        input_groups_.insert_or_assign(name, InputGroup{.addrs = {addrs.begin(), addrs.end()},
-                                                        .value = value,
-                                                        .label = std::nullopt});
+        input_values_.insert_or_assign(name, value);
         mrp_.record_input_group(addrs, name);
     } catch (...) {
         clear_state_locked();
@@ -789,8 +796,13 @@ const std::string *EpochState::pending_output_name_locked(DevAddr addr) const {
 bool EpochState::output_pending_locked(const std::string &name) const {
     if (mrp_.is_pending(name))
         return true;
-    const auto &outputs = pending_outputs_;
-    return std::ranges::any_of(outputs, [&](const auto &entry) { return entry.second == name; });
+    // A loop, not a lambda: thread-safety analysis does not see the lock inside one.
+    // NOLINTNEXTLINE(readability-use-anyofallof): the lambda would hide the held lock
+    for (const auto &[addr, own] : pending_outputs_) {
+        if (own == name && mrp_.pending_group_for(addr) == nullptr)
+            return true;
+    }
+    return false;
 }
 
 std::expected<std::string, HazeInternalError> EpochState::output_group_name(DevAddr addr) noexcept {
@@ -805,19 +817,6 @@ std::expected<std::string, HazeInternalError> EpochState::output_group_name(DevA
         record_internal_error(HazeInternalError::BackendReplayFailed, "output_group_name threw");
         return std::unexpected(HazeInternalError::BackendReplayFailed);
     }
-}
-
-std::expected<void, HazeInternalError>
-EpochState::set_output_metadata(DevAddr addr, const hazeOutputMetadata &metadata) noexcept {
-    const uint64_t ring_dim = fhe_params().ring_dim();
-    HazeLockGuard lock(mutex_);
-    const std::string *name = pending_output_name_locked(addr);
-    if (name == nullptr) {
-        record_internal_error(HazeInternalError::SourceUnavailable,
-                              "set_output_metadata: addr is not a pending output");
-        return std::unexpected(HazeInternalError::SourceUnavailable);
-    }
-    return output_metadata().set(*name, metadata, ring_dim);
 }
 
 namespace {
@@ -855,120 +854,176 @@ std::vector<std::optional<uint64_t>> transform_roots(const fhetch::MRP &value) {
 
 } // namespace
 
-std::expected<void, HazeInternalError> EpochState::label_input(DevAddr addr, std::string_view label,
-                                                               uint32_t big_poly) noexcept {
-    try {
-        if (auto ok = check_label(label, big_poly, /*output=*/false,
-                                  "label_input: not an input, key or constant label, or big_poly "
-                                  "out of range");
-            !ok)
-            return ok;
-        HazeLockGuard lock(mutex_);
-        const std::string *name = mrp_.input_group_name(addr);
-        const auto group = name == nullptr ? input_groups_.end() : input_groups_.find(*name);
-        if (group == input_groups_.end()) {
-            record_internal_error(HazeInternalError::SourceUnavailable,
-                                  "label_input: addr has no live input group binding");
-            return std::unexpected(HazeInternalError::SourceUnavailable);
-        }
-        group->second.label = Label{.label = std::string(label), .big_poly = big_poly};
-        return {};
-    } catch (...) {
-        record_internal_error(HazeInternalError::BackendReplayFailed, "label_input threw");
-        return std::unexpected(HazeInternalError::BackendReplayFailed);
-    }
-}
-
 std::expected<void, HazeInternalError>
-EpochState::label_output(DevAddr addr, std::string_view label, uint32_t big_poly) noexcept {
+EpochState::set_output_metadata(DevAddr addr, const hazeOutputMetadata &metadata) noexcept {
+    const uint64_t ring_dim = fhe_params().ring_dim();
+    HazeLockGuard lock(mutex_);
+    const std::string *name = pending_output_name_locked(addr);
+    if (name == nullptr) {
+        record_internal_error(HazeInternalError::SourceUnavailable,
+                              "set_output_metadata: addr is not a pending output");
+        return std::unexpected(HazeInternalError::SourceUnavailable);
+    }
     try {
-        if (auto ok = check_label(label, big_poly, /*output=*/true,
-                                  "label_output: not an output label, or big_poly out of range");
-            !ok)
-            return ok;
-        HazeLockGuard lock(mutex_);
-        const std::string *name = pending_output_name_locked(addr);
-        if (name == nullptr) {
-            record_internal_error(HazeInternalError::SourceUnavailable,
-                                  "label_output: addr is not a pending output");
-            return std::unexpected(HazeInternalError::SourceUnavailable);
+        // A labelled output's groups are decoded alike: the recorder takes one metadata per label.
+        if (const auto labelled = binding_labels().find(*name)) {
+            for (const auto &other : binding_labels().names_of(labelled->label, *name)) {
+                const auto theirs = output_metadata().find(other);
+                if (theirs && !same_metadata(*theirs, metadata)) {
+                    record_internal_error(HazeInternalError::InvalidArgument,
+                                          ("set_output_metadata: " + labelled->label +
+                                           "'s other groups are decoded with other output metadata")
+                                              .c_str());
+                    return std::unexpected(HazeInternalError::InvalidArgument);
+                }
+            }
         }
-        output_labels_.insert_or_assign(*name,
-                                        Label{.label = std::string(label), .big_poly = big_poly});
-        return {};
     } catch (...) {
-        record_internal_error(HazeInternalError::BackendReplayFailed, "label_output threw");
+        record_internal_error(HazeInternalError::BackendReplayFailed, "set_output_metadata threw");
         return std::unexpected(HazeInternalError::BackendReplayFailed);
     }
+    return output_metadata().set(*name, metadata, ring_dim);
 }
 
-bool EpochState::input_group_live_locked(const std::string &name, const InputGroup &group) const {
-    // A loop, not a lambda: thread-safety analysis does not see the lock inside one.
-    // NOLINTNEXTLINE(readability-use-anyofallof): the lambda would hide the held lock
-    for (const DevAddr a : group.addrs) {
-        const std::string *current = mrp_.input_group_name(a);
-        if (current == nullptr || *current != name)
-            return false;
+std::optional<fhetch::MRP> EpochState::output_value_locked(const std::string &name) const {
+    if (mrp_.is_pending(name)) {
+        const auto *group = mrp_.find(name);
+        if (group == nullptr)
+            return std::nullopt;
+        auto value = group_value_locked(name, *group);
+        return value ? std::optional(std::move(*value)) : std::nullopt;
     }
-    return true;
-}
-
-void EpochState::collect_input_labels_locked(std::vector<HandedLabel> &out) const {
-    for (const auto &[name, group] : input_groups_) {
-        if (group.label && input_group_live_locked(name, group))
-            out.push_back(HandedLabel{.label = group.label->label,
-                                      .big_poly = group.label->big_poly,
-                                      .value = group.value});
-    }
-}
-
-// Every output label's groups, and the metadata the label carries; why not, when one cannot go.
-std::optional<std::string> EpochState::collect_output_labels_locked(
-    const std::unordered_map<std::string, fhetch::MRP> &exported, std::vector<HandedLabel> &out,
-    std::map<std::string, hazeOutputMetadata> &metadata) const {
-    for (const auto &[name, label] : output_labels_) {
-        const auto value = exported.find(name);
-        if (value == exported.end()) {
-            // An output no longer pending (hazeOutputGroupName names it no more) drops its label,
-            // as an input group no longer live drops its own.
-            if (!output_pending_locked(name))
-                continue;
-            return label.label + " names output " + name + ", which is no residue of a known prime";
-        }
-        out.push_back(
-            HandedLabel{.label = label.label, .big_poly = label.big_poly, .value = value->second});
-        // Every group, not only the label: the recorder sees one metadata per label, so it
-        // cannot tell a group that has none from one that has it.
-        const auto described = output_metadata().find(name);
-        if (!described)
-            return label.label + " names output " + name + ", which has no output metadata";
-        const auto [it, added] = metadata.emplace(label.label, *described);
-        if (!added && !same_metadata(it->second, *described))
-            return label.label + "'s groups are decoded with different output metadata";
+    for (const auto &[addr, own] : pending_outputs_) {
+        if (own != name || mrp_.pending_group_for(addr) != nullptr)
+            continue;
+        const auto poly = poly_map_.find(addr);
+        const uint64_t q = recorded_modulus_locked(addr);
+        if (poly == poly_map_.end() || q == kCopyModulus)
+            return std::nullopt;
+        return fhetch::MRP::from_pairs({{poly->second, q}});
     }
     return std::nullopt;
 }
 
-void EpochState::tag_labels_locked(const std::unordered_map<std::string, fhetch::MRP> &exported) {
-    if (output_labels_.empty() && std::ranges::none_of(input_groups_, [](const auto &g) {
-            return g.second.label.has_value();
-        }))
-        return;
-    std::vector<HandedLabel> labels;
-    std::map<std::string, hazeOutputMetadata> metadata;
-    collect_input_labels_locked(labels);
-    if (const auto why = collect_output_labels_locked(exported, labels, metadata)) {
-        log_warning("labels", *why + "; no label goes to the recorder, so the program takes no "
-                                     "uploads");
-        return;
+std::optional<std::string> EpochState::output_label_refusal_locked(const std::string &name,
+                                                                   std::string_view label) const {
+    const auto described = output_metadata().find(name);
+    if (!described)
+        return "the output has no output metadata: describe it (hazeSetOutputMetadata) first";
+    if (!output_value_locked(name))
+        return "the output is no residue of a known prime";
+    for (const auto &other : binding_labels().names_of(label, name)) {
+        const auto theirs = output_metadata().find(other);
+        if (theirs && !same_metadata(*theirs, *described))
+            return std::string(label) + "'s other groups are decoded with other output metadata";
     }
+    return std::nullopt;
+}
+
+std::expected<void, HazeInternalError> EpochState::label_input(DevAddr addr, std::string_view label,
+                                                               uint32_t big_poly) noexcept {
+    return set_label(addr, label, big_poly, /*output=*/false);
+}
+
+std::expected<void, HazeInternalError>
+EpochState::label_output(DevAddr addr, std::string_view label, uint32_t big_poly) noexcept {
+    return set_label(addr, label, big_poly, /*output=*/true);
+}
+
+std::expected<void, HazeInternalError> EpochState::set_label(DevAddr addr, std::string_view label,
+                                                             uint32_t big_poly,
+                                                             bool output) noexcept {
+    const char *const call = output ? "label_output" : "label_input";
+    try {
+        if (auto ok = check_label(label, big_poly, output,
+                                  output ? "label_output: not an output label, or big_poly out of "
+                                           "range"
+                                         : "label_input: not an input, key or constant label, or "
+                                           "big_poly out of range");
+            !ok)
+            return ok;
+        HazeLockGuard lock(mutex_);
+        const std::string *name =
+            output ? pending_output_name_locked(addr) : mrp_.input_group_name(addr);
+        if (name == nullptr || (!output && !input_values_.contains(*name))) {
+            record_internal_error(HazeInternalError::SourceUnavailable,
+                                  output ? "label_output: addr is not a pending output"
+                                         : "label_input: addr has no input group binding");
+            return std::unexpected(HazeInternalError::SourceUnavailable);
+        }
+        if (output) {
+            if (const auto why = output_label_refusal_locked(*name, label)) {
+                record_internal_error(HazeInternalError::InvalidArgument,
+                                      (std::string(call) + ": " + *why).c_str());
+                return std::unexpected(HazeInternalError::InvalidArgument);
+            }
+        }
+        binding_labels().set(*name,
+                             {.label = std::string(label), .big_poly = big_poly, .output = output});
+        return {};
+    } catch (...) {
+        record_internal_error(HazeInternalError::BackendReplayFailed,
+                              (std::string(call) + " threw").c_str());
+        return std::unexpected(HazeInternalError::BackendReplayFailed);
+    }
+}
+
+std::expected<EpochState::HandedLabels, HazeInternalError>
+EpochState::resolve_labels_locked() const {
+    HandedLabels handed;
+    const std::map<std::string, BindingLabelStore::Label> labels = binding_labels().all();
+    if (labels.empty())
+        return handed;
+    const auto refuse = [](const std::string &why) -> std::unexpected<HazeInternalError> {
+        record_internal_error(
+            HazeInternalError::InvalidArgument,
+            ("labels: " + why + "; nothing recorded, every label dropped").c_str());
+        return std::unexpected(HazeInternalError::InvalidArgument);
+    };
+    // A label lasts the epoch, whatever happens at its addresses. An input's trace input is read
+    // all epoch; an output freed or cleared before the finalize is no output of the program, so
+    // the record would lack a big polynomial its caller named, which haze cannot tell from an
+    // object that has fewer: refused, never dropped.
+    for (const auto &[name, l] : labels) {
+        if (l.output && !output_pending_locked(name))
+            return refuse(l.label + " names output " + name + " as big polynomial " +
+                          std::to_string(l.big_poly) +
+                          ", which was freed or cleared before the finalize");
+    }
+    if (const auto why = BindingLabelStore::incomplete(labels))
+        return refuse(*why);
+    handed.labels.reserve(labels.size());
+    for (const auto &[name, l] : labels) {
+        if (!l.output) {
+            const auto value = input_values_.find(name);
+            if (value == input_values_.end())
+                return refuse(l.label + " names input " + name + ", which this epoch never tagged");
+            handed.labels.push_back(
+                {.label = l.label, .big_poly = l.big_poly, .value = value->second});
+            continue;
+        }
+        auto value = output_value_locked(name);
+        const auto described = output_metadata().find(name);
+        if (!value || !described)
+            return refuse(l.label + " names output " + name +
+                          ", which has no value or no output metadata");
+        const auto [kept, added] = handed.metadata.emplace(l.label, *described);
+        if (!added && !same_metadata(kept->second, *described))
+            return refuse(l.label + "'s groups are decoded with different output metadata");
+        handed.labels.push_back(
+            {.label = l.label, .big_poly = l.big_poly, .value = std::move(*value)});
+    }
+    return handed;
+}
+
+void EpochState::hand_labels(const HandedLabels &handed) {
     // tag_label throws only on an MRP missing a residue of its base, or on another number of
     // roots than primes. Every value here is a from_pairs of polynomials haze holds, a residue
     // for each prime, and transform_roots gives one root per prime, so only an allocation can
     // throw, which fails the finalize as any other would.
-    for (const auto &l : labels)
+    for (const auto &l : handed.labels)
         fhetch::tag_label(l.label, l.big_poly, l.value, transform_roots(l.value));
-    for (const auto &[label, m] : metadata)
+    for (const auto &[label, m] : handed.metadata)
         fhetch::tag_output_metadata(label, m.scaling_factor, m.noise_scale_deg, m.slots);
 }
 

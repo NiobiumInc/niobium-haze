@@ -32,7 +32,8 @@ namespace haze {
 
 namespace fhetch = niobium::fhetch;
 
-std::expected<void, HazeInternalError> EpochState::materialize_epoch(bool run_replay) {
+std::expected<void, HazeInternalError>
+EpochState::materialize_epoch(bool run_replay, BindingFilesExpected expected) {
     // Never clears epoch state on any return path — finalize_locked is the sole
     // clearer, once, after this returns.
     // Step 1: write the trace; the replay-bridge post-recording hook runs
@@ -47,6 +48,14 @@ std::expected<void, HazeInternalError> EpochState::materialize_epoch(bool run_re
             HazeInternalError::BridgeHookFailed,
             "post_recording_hook reported per-input/output failures (see prior log entries)");
         return std::unexpected(HazeInternalError::BridgeHookFailed);
+    }
+    // haze checks the labels before handing them over, so the recorder refuses only what haze
+    // cannot see (it warns why); the program is written, but without what the labels promised.
+    if (expected.labelled && !CompilerBackend::wrote_binding_files(expected.described)) {
+        record_internal_error(HazeInternalError::InvalidArgument,
+                              "materialize_epoch: the recorder wrote no binding record for the "
+                              "labels (see its warning); the program takes no uploads");
+        return std::unexpected(HazeInternalError::InvalidArgument);
     }
 
     // hazeWriteProgram() stops here: the program dir is complete and there
