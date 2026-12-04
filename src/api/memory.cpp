@@ -237,6 +237,20 @@ extern "C" hazeError_t hazeSetOutputMetadata(const void *ptr,
     return set_internal_result(haze::set_output_metadata(haze::to_dev_addr(ptr), *metadata));
 }
 
+extern "C" hazeError_t hazeLabelInput(const void *ptr, const char *label,
+                                      uint32_t big_poly) noexcept {
+    if (ptr == nullptr || label == nullptr)
+        return set_error(HAZE_ERROR_INVALID_VALUE);
+    return set_internal_result(haze::label_input(haze::to_dev_addr(ptr), label, big_poly));
+}
+
+extern "C" hazeError_t hazeLabelOutput(const void *ptr, const char *label,
+                                       uint32_t big_poly) noexcept {
+    if (ptr == nullptr || label == nullptr)
+        return set_error(HAZE_ERROR_INVALID_VALUE);
+    return set_internal_result(haze::label_output(haze::to_dev_addr(ptr), label, big_poly));
+}
+
 extern "C" hazeError_t hazeMemset(void *dev_ptr, int value, size_t count) noexcept {
     if (dev_ptr == nullptr)
         return set_error(HAZE_ERROR_INVALID_VALUE);

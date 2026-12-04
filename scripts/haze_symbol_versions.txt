@@ -43,6 +43,8 @@ hazeINTTMrp@@HAZE_1.0
 hazeInputGroupName@@HAZE_1.0
 hazeIsHalfModulus@@HAZE_1.0
 hazeIsHalfModulusMrp@@HAZE_1.0
+hazeLabelInput@@HAZE_1.5
+hazeLabelOutput@@HAZE_1.5
 hazeMalloc@@HAZE_1.0
 hazeMallocAsync@@HAZE_1.0
 hazeMallocMrp@@HAZE_1.0

@@ -157,6 +157,39 @@ HAZE_API hazeError_t hazeOutputGroupName(const void *ptr, char *out, size_t out_
 HAZE_API hazeError_t hazeSetOutputMetadata(const void *ptr,
                                            const hazeOutputMetadata *metadata) HAZE_NOEXCEPT;
 
+// Binding labels: what each value a third party uploads or receives is, so that the written
+// program carries a binding record (<program>.nbbr) and output metadata (<program>.nbom) and its
+// runner can take inputs and keys by label and return outputs by label (niobium-fhetch's
+// BINDING_RECORD.md). A label is a kind prefix and a name: "input:<name>", "key:relin",
+// "key:galois:<g>", "const:<name>" or "output:<name>". An object's big polynomials are numbered
+// as BINDING_RECORD.md's Object layout says: a ciphertext's component c is big polynomial c, a
+// key's digit j has its b at 2j and its a at 2j + 1.
+//
+// hazeLabelInput names the input group hazeInputGroupName names for `ptr` (every residue of one
+// hazeMemcpyMrp upload or hazeDeclareMrp; a plain hazeMemcpy makes no group, so its address takes
+// no label) as big polynomial `big_poly` of the object `label`, whose prefix is not "output:". It
+// holds while the group does: a later upload over its addresses, hazeFree, hazeFreeMrp or
+// hazeMemset drops it, and a second call for the group replaces the first.
+//
+// hazeLabelOutput does the same for the pending output hazeOutputGroupName names for `ptr`, with
+// an "output:" label; the output's hazeSetOutputMetadata, given for every group of the label and
+// the same for each, becomes the label's output metadata.
+//
+// Each prime is declared as haze transforms it: at the root hazeFheParams::twiddle_generators
+// names, or at none, which the recorder takes as the minimal primitive 2N-th root. Labels go to the
+// recorder at the epoch's finalize and are dropped with it. A label set the recorder cannot write
+// whole (a big polynomial named twice or left out, a labelled output without metadata, two labels
+// on one address) writes neither file and prints a warning: the program records and runs, but takes
+// no uploads.
+//
+// NULL `ptr`/`label`, a label that is not valid for its call or a `big_poly` above 65534 returns
+// HAZE_ERROR_INVALID_VALUE; an address with no input group, or that is not a pending output,
+// returns hazeInputGroupName's or hazeOutputGroupName's error.
+HAZE_API hazeError_t hazeLabelInput(const void *ptr, const char *label,
+                                    uint32_t big_poly) HAZE_NOEXCEPT;
+HAZE_API hazeError_t hazeLabelOutput(const void *ptr, const char *label,
+                                     uint32_t big_poly) HAZE_NOEXCEPT;
+
 // hazeDeclareMrp: record `dst[0..base_len)` as one MRP input of `count` bytes per residue,
 // residue i under prime base[i], exactly as hazeMemcpyMrp(H2D) would, but without its words:
 // nothing is read and nothing spilled. The program's input entry is written with its

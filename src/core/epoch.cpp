@@ -14,6 +14,7 @@
 
 #include "common/errors.hpp"
 #include "common/handle.hpp"
+#include "common/log.hpp"
 #include "common/thread_safety.hpp"
 #include "core/allocator.hpp"
 #include "core/backend.hpp"
@@ -21,16 +22,22 @@
 #include "core/input_spill.hpp"
 #include "core/output_metadata.hpp"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
 #include <haze/haze_types.h>
 #include <ios>
+#include <limits>
+#include <map>
+#include <niobium/binding_record.h>
 #include <niobium/fhetch_api.h>
 #include <optional>
 #include <span>
 #include <sstream>
 #include <string>
+#include <string_view>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -484,7 +491,8 @@ EpochState::tag_h2d_mrp_input_locked(std::span<const DevAddr> addrs,
         pairs.reserve(addrs.size());
         for (std::size_t i = 0; i < addrs.size(); ++i)
             pairs.emplace_back(fhetch::Polynomial::zeros(ring_dim, format), moduli[i]);
-        fhetch::tag_input(name, fhetch::MRP::from_pairs(pairs));
+        const fhetch::MRP value = fhetch::MRP::from_pairs(pairs);
+        fhetch::tag_input(name, value);
         for (std::size_t i = 0; i < addrs.size(); ++i) {
             // The caller declared this residue's prime, so bind it rather than
             // erasing as the modulus-less single-H2D path must.
@@ -494,6 +502,13 @@ EpochState::tag_h2d_mrp_input_locked(std::span<const DevAddr> addrs,
             addr_modulus_.insert_or_assign(addrs[i], moduli[i]);
             undeclared_uploads_.erase(addrs[i]);
         }
+        // What a label on this group names: the polynomials tagged above, which a later
+        // compute at the same addrs does not change. A throw is rolled back by the catch
+        // below, and an entry left by one names a group mrp_ never records, so none can
+        // label it.
+        input_groups_.insert_or_assign(name, InputGroup{.addrs = {addrs.begin(), addrs.end()},
+                                                        .value = value,
+                                                        .label = std::nullopt});
         // Last statement of the commit: every fallible step above has already
         // succeeded, so a throw here is rolled back by the catch below exactly like
         // the state it sits beside, and a successful return commits it alongside them.
@@ -523,7 +538,8 @@ EpochState::record_mrp_group_locked(std::span<const DevAddr> addrs,
     return {};
 }
 
-std::expected<void, HazeInternalError> EpochState::tag_pending_outputs_locked() {
+std::expected<void, HazeInternalError>
+EpochState::tag_pending_outputs_locked(std::unordered_map<std::string, fhetch::MRP> &exported) {
     // pending_outputs_ and poly_map_ stay in lockstep via store + invalidate,
     // so a missing binding here is a state-management bug, not recoverable.
     for (auto &[addr, name] : pending_outputs_) {
@@ -543,6 +559,8 @@ std::expected<void, HazeInternalError> EpochState::tag_pending_outputs_locked() 
             return std::unexpected(HazeInternalError::MissingPolyMapBinding);
         }
         fhetch::tag_output(name, it->second);
+        if (const uint64_t q = recorded_modulus_locked(addr); q != kCopyModulus)
+            exported.insert_or_assign(name, fhetch::MRP::from_pairs({{it->second, q}}));
     }
 
     // Tag each pending MRP group as a fhetch MRP output: the sole entry for its
@@ -573,7 +591,9 @@ std::expected<void, HazeInternalError> EpochState::tag_pending_outputs_locked() 
             // Polynomial copy is a shared_ptr refcount bump, not a deep clone.
             pairs.emplace_back(it->second, g->moduli[i]);
         }
-        fhetch::tag_output(name, fhetch::MRP::from_pairs(pairs));
+        auto value = fhetch::MRP::from_pairs(pairs);
+        fhetch::tag_output(name, value);
+        exported.insert_or_assign(name, std::move(value));
     }
 
     return {};
@@ -591,8 +611,10 @@ std::expected<void, HazeInternalError> EpochState::finalize_locked(bool run_repl
         return {};
     }
 
-    if (auto tagged = tag_pending_outputs_locked(); !tagged)
+    std::unordered_map<std::string, fhetch::MRP> exported;
+    if (auto tagged = tag_pending_outputs_locked(exported); !tagged)
         return std::unexpected(tagged.error());
+    tag_labels_locked(exported);
 
     // State always resets after materialization so the next epoch starts clean
     // on success or failure.
@@ -676,8 +698,10 @@ void EpochState::clear_state_locked() noexcept {
     // not epoch-scoped, so a live input's residue survives into the next epoch.
     CompilerBackend::clear_captured();
     input_spill().clear_names();
-    // What the pending outputs are decoded with goes with them.
+    // What the pending outputs are decoded with goes with them, and so do the labels.
     output_metadata().clear();
+    input_groups_.clear();
+    output_labels_.clear();
 }
 
 std::string EpochState::mrp_group_name_locked(DevAddr leading) {
@@ -708,7 +732,8 @@ EpochState::tag_declared_mrp_input_locked(std::span<const DevAddr> addrs,
         for (std::size_t i = 0; i < addrs.size(); ++i)
             pairs.emplace_back(fhetch::Polynomial::zeros(ring_dim, fhetch::Format::Evaluation),
                                moduli[i]);
-        fhetch::tag_input(name, fhetch::MRP::from_pairs(pairs));
+        const fhetch::MRP value = fhetch::MRP::from_pairs(pairs);
+        fhetch::tag_input(name, value);
         for (std::size_t i = 0; i < addrs.size(); ++i) {
             fhetch::bind_modulus(pairs[i].first, moduli[i]);
             poly_map_.insert_or_assign(addrs[i], pairs[i].first);
@@ -722,6 +747,9 @@ EpochState::tag_declared_mrp_input_locked(std::span<const DevAddr> addrs,
             clear_state_locked();
             return declared;
         }
+        input_groups_.insert_or_assign(name, InputGroup{.addrs = {addrs.begin(), addrs.end()},
+                                                        .value = value,
+                                                        .label = std::nullopt});
         mrp_.record_input_group(addrs, name);
     } catch (...) {
         clear_state_locked();
@@ -785,6 +813,149 @@ EpochState::set_output_metadata(DevAddr addr, const hazeOutputMetadata &metadata
     return output_metadata().set(*name, metadata, ring_dim);
 }
 
+namespace {
+
+namespace binding = niobium::binding;
+
+// InvalidArgument, recorded as `what`, unless `label` is a valid binding label whose kind is
+// output exactly when `output` is, and `big_poly` leaves room for the object's count.
+std::expected<void, HazeInternalError> check_label(std::string_view label, uint32_t big_poly,
+                                                   bool output, const char *what) {
+    const auto kind = binding::kind_of_label(label);
+    const bool fits = kind.has_value() && (*kind == binding::Kind::Output) == output &&
+                      binding::is_valid_label(label, *kind) &&
+                      big_poly < std::numeric_limits<uint16_t>::max();
+    if (fits)
+        return {};
+    record_internal_error(HazeInternalError::InvalidArgument, what);
+    return std::unexpected(HazeInternalError::InvalidArgument);
+}
+
+bool same_metadata(const hazeOutputMetadata &a, const hazeOutputMetadata &b) noexcept {
+    return a.scaling_factor == b.scaling_factor && a.noise_scale_deg == b.noise_scale_deg &&
+           a.slots == b.slots;
+}
+
+// The roots haze transforms `value`'s primes at (hazeNTT's ROOT rule), as its transforms give them
+// to the recorder: the one twiddle_generators names, or none for the minimal root.
+std::vector<std::optional<uint64_t>> transform_roots(const fhetch::MRP &value) {
+    std::vector<std::optional<uint64_t>> roots;
+    roots.reserve(value.base().size());
+    for (const uint64_t q : value.base())
+        roots.push_back(fhe_params().ntt_root(q));
+    return roots;
+}
+
+} // namespace
+
+std::expected<void, HazeInternalError> EpochState::label_input(DevAddr addr, std::string_view label,
+                                                               uint32_t big_poly) noexcept {
+    try {
+        if (auto ok = check_label(label, big_poly, /*output=*/false,
+                                  "label_input: not an input, key or constant label, or big_poly "
+                                  "out of range");
+            !ok)
+            return ok;
+        HazeLockGuard lock(mutex_);
+        const std::string *name = mrp_.input_group_name(addr);
+        const auto group = name == nullptr ? input_groups_.end() : input_groups_.find(*name);
+        if (group == input_groups_.end()) {
+            record_internal_error(HazeInternalError::SourceUnavailable,
+                                  "label_input: addr has no live input group binding");
+            return std::unexpected(HazeInternalError::SourceUnavailable);
+        }
+        group->second.label = Label{.label = std::string(label), .big_poly = big_poly};
+        return {};
+    } catch (...) {
+        record_internal_error(HazeInternalError::BackendReplayFailed, "label_input threw");
+        return std::unexpected(HazeInternalError::BackendReplayFailed);
+    }
+}
+
+std::expected<void, HazeInternalError>
+EpochState::label_output(DevAddr addr, std::string_view label, uint32_t big_poly) noexcept {
+    try {
+        if (auto ok = check_label(label, big_poly, /*output=*/true,
+                                  "label_output: not an output label, or big_poly out of range");
+            !ok)
+            return ok;
+        HazeLockGuard lock(mutex_);
+        const std::string *name = pending_output_name_locked(addr);
+        if (name == nullptr) {
+            record_internal_error(HazeInternalError::SourceUnavailable,
+                                  "label_output: addr is not a pending output");
+            return std::unexpected(HazeInternalError::SourceUnavailable);
+        }
+        output_labels_.insert_or_assign(*name,
+                                        Label{.label = std::string(label), .big_poly = big_poly});
+        return {};
+    } catch (...) {
+        record_internal_error(HazeInternalError::BackendReplayFailed, "label_output threw");
+        return std::unexpected(HazeInternalError::BackendReplayFailed);
+    }
+}
+
+bool EpochState::input_group_live_locked(const std::string &name, const InputGroup &group) const {
+    // A loop, not a lambda: thread-safety analysis does not see the lock inside one.
+    // NOLINTNEXTLINE(readability-use-anyofallof): the lambda would hide the held lock
+    for (const DevAddr a : group.addrs) {
+        const std::string *current = mrp_.input_group_name(a);
+        if (current == nullptr || *current != name)
+            return false;
+    }
+    return true;
+}
+
+void EpochState::collect_input_labels_locked(std::vector<HandedLabel> &out) const {
+    for (const auto &[name, group] : input_groups_) {
+        if (group.label && input_group_live_locked(name, group))
+            out.push_back(HandedLabel{.label = group.label->label,
+                                      .big_poly = group.label->big_poly,
+                                      .value = group.value});
+    }
+}
+
+// Every output label's groups, and the metadata the label carries; why not, when one cannot go.
+std::optional<std::string> EpochState::collect_output_labels_locked(
+    const std::unordered_map<std::string, fhetch::MRP> &exported, std::vector<HandedLabel> &out,
+    std::map<std::string, hazeOutputMetadata> &metadata) const {
+    for (const auto &[name, label] : output_labels_) {
+        const auto value = exported.find(name);
+        if (value == exported.end())
+            return label.label + " names output " + name + ", which is no residue of a known prime";
+        out.push_back(
+            HandedLabel{.label = label.label, .big_poly = label.big_poly, .value = value->second});
+        // Every group, not only the label: the recorder sees one metadata per label, so it
+        // cannot tell a group that has none from one that has it.
+        const auto described = output_metadata().find(name);
+        if (!described)
+            return label.label + " names output " + name + ", which has no output metadata";
+        const auto [it, added] = metadata.emplace(label.label, *described);
+        if (!added && !same_metadata(it->second, *described))
+            return label.label + "'s groups are decoded with different output metadata";
+    }
+    return std::nullopt;
+}
+
+void EpochState::tag_labels_locked(const std::unordered_map<std::string, fhetch::MRP> &exported) {
+    if (output_labels_.empty() && std::ranges::none_of(input_groups_, [](const auto &g) {
+            return g.second.label.has_value();
+        }))
+        return;
+    std::vector<HandedLabel> labels;
+    std::map<std::string, hazeOutputMetadata> metadata;
+    collect_input_labels_locked(labels);
+    if (const auto why = collect_output_labels_locked(exported, labels, metadata)) {
+        log_warning("labels", *why + "; no label goes to the recorder, so the program takes no "
+                                     "uploads");
+        return;
+    }
+    for (const auto &l : labels)
+        fhetch::tag_label(l.label, l.big_poly, l.value, transform_roots(l.value));
+    for (const auto &[label, m] : metadata)
+        fhetch::tag_output_metadata(label, m.scaling_factor, m.noise_scale_deg, m.slots);
+}
+
 void EpochState::reset() noexcept {
     HazeLockGuard lock(mutex_);
     clear_state_locked();
@@ -835,6 +1006,16 @@ std::expected<std::string, HazeInternalError> output_group_name(DevAddr addr) no
 std::expected<void, HazeInternalError>
 set_output_metadata(DevAddr addr, const hazeOutputMetadata &metadata) noexcept {
     return epoch().set_output_metadata(addr, metadata);
+}
+
+std::expected<void, HazeInternalError> label_input(DevAddr addr, std::string_view label,
+                                                   uint32_t big_poly) noexcept {
+    return epoch().label_input(addr, label, big_poly);
+}
+
+std::expected<void, HazeInternalError> label_output(DevAddr addr, std::string_view label,
+                                                    uint32_t big_poly) noexcept {
+    return epoch().label_output(addr, label, big_poly);
 }
 
 std::expected<void, HazeInternalError> flush() noexcept {
