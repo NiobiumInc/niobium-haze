@@ -278,6 +278,9 @@ class EpochState {
     // The name the outputs index will give the pending output `addr` belongs to, as
     // tag_pending_outputs_locked exports it; nullptr when `addr` is not a pending output.
     const std::string *pending_output_name_locked(DevAddr addr) const HAZE_REQUIRES(mutex_);
+    // True while `name` is a pending output's name: a pending MRP group, or a pending_outputs_
+    // entry.
+    bool output_pending_locked(const std::string &name) const HAZE_REQUIRES(mutex_);
 
     void note_result_format_locked(DevAddr addr) HAZE_REQUIRES(mutex_);
 

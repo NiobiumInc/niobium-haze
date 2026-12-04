@@ -171,9 +171,11 @@ HAZE_API hazeError_t hazeSetOutputMetadata(const void *ptr,
 // holds while the group does: a later upload over its addresses, hazeFree, hazeFreeMrp or
 // hazeMemset drops it, and a second call for the group replaces the first.
 //
-// hazeLabelOutput does the same for the pending output hazeOutputGroupName names for `ptr`, with
-// an "output:" label; the output's hazeSetOutputMetadata, given for every group of the label and
-// the same for each, becomes the label's output metadata.
+// hazeLabelOutput names the pending output hazeOutputGroupName names for `ptr` the same way, with
+// an "output:" label. It holds while hazeOutputGroupName names that output (hazeFree, hazeFreeMrp
+// or hazeMemset on it ends it), and a second call for the output replaces the first. The output's
+// hazeSetOutputMetadata, given for every group of the label and the same for each, becomes the
+// label's output metadata.
 //
 // Each prime is declared as haze transforms it: at the root hazeFheParams::twiddle_generators
 // names, or at none, which the recorder takes as the minimal primitive 2N-th root. Labels go to the

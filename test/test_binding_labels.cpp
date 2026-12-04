@@ -14,14 +14,18 @@
 // hazeLabelInput / hazeLabelOutput: the labels reach the written program as its binding record
 // and output metadata, each limb at its upload's or output's trace address and each prime at the
 // root haze transforms it at; a call that cannot label is refused, a re-upload drops its group's
-// label, a label set that cannot go whole writes neither file, and no label outlives its epoch.
+// label, a label holds while its input group or output does and takes no other with it, a label set
+// that cannot go whole writes neither file, and no label outlives its epoch.
 
 #include "integration_helpers.hpp"
 #include "math/math-hal.h"
 #include "math/nbtheory.h"
 
 #include <algorithm>
+#include <array>
+#include <catch2/catch_message.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -320,6 +324,160 @@ TEST_CASE("binding labels: a re-upload drops its group's label", "[integration]"
                 read_ids(haze::test::mrp2::input_file(dir, fresh, ".ids")));
     }
 
+    free_program(p);
+    REQUIRE(hazeDeviceReset() == HAZE_SUCCESS);
+    fs::remove_all(dir);
+}
+
+namespace {
+
+// What a caller can do to a labelled input group or output before the finalize.
+enum class Event : std::uint8_t {
+    None,
+    Free,
+    FreeMrp,
+    Memset,
+    MrpUpload,
+    Declare,
+    PlainUpload,
+    Compute
+};
+
+const char *event_name(Event e) {
+    switch (e) {
+    case Event::None:
+        return "nothing";
+    case Event::Free:
+        return "hazeFree";
+    case Event::FreeMrp:
+        return "hazeFreeMrp";
+    case Event::Memset:
+        return "hazeMemset on one residue";
+    case Event::MrpUpload:
+        return "hazeMemcpyMrp over it";
+    case Event::Declare:
+        return "hazeDeclareMrp over it";
+    case Event::PlainUpload:
+        return "a plain hazeMemcpy over one residue";
+    case Event::Compute:
+        return "a compute stored over it";
+    }
+    return "?";
+}
+
+// Applies `e` to the residues `v`; true when it freed them.
+bool apply(Event e, const std::vector<void *> &v, const Program &p) {
+    const auto again = residues(31);
+    std::vector<const void *> hosts;
+    hosts.reserve(again.size());
+    for (const auto &r : again)
+        hosts.push_back(r.data());
+    switch (e) {
+    case Event::None:
+        return false;
+    case Event::Free:
+        haze::test::free_all_residues(v);
+        return true;
+    case Event::FreeMrp:
+        REQUIRE(hazeFreeMrp(v.data(), v.size()) == HAZE_SUCCESS);
+        return true;
+    case Event::Memset:
+        REQUIRE(hazeMemset(v[0], 0, kBytes) == HAZE_SUCCESS);
+        return false;
+    case Event::MrpUpload:
+        REQUIRE(hazeMemcpyMrp(v.data(), hosts.data(), kBytes, HAZE_MEMCPY_HOST_TO_DEVICE,
+                              kBase.data(), kBase.size()) == HAZE_SUCCESS);
+        return false;
+    case Event::Declare:
+        REQUIRE(hazeDeclareMrp(v.data(), kBytes, kBase.data(), kBase.size()) == HAZE_SUCCESS);
+        return false;
+    case Event::PlainUpload:
+        REQUIRE(hazeMemcpy(v[1], hosts[1], kBytes, HAZE_MEMCPY_HOST_TO_DEVICE) == HAZE_SUCCESS);
+        return false;
+    case Event::Compute:
+        REQUIRE(hazeAddMrp(v.data(), haze::test::to_const(p.c1).data(),
+                           haze::test::to_const(p.b0).data(), kBase.data(), kBase.size(),
+                           nullptr) == HAZE_SUCCESS);
+        return false;
+    }
+    return false;
+}
+
+// The name `query` gives `ptr`, or an empty string when it names none.
+std::string name_of(hazeError_t (*query)(const void *, char *, size_t), const void *ptr) {
+    std::array<char, 64> name{};
+    return query(ptr, name.data(), name.size()) == HAZE_SUCCESS ? std::string(name.data())
+                                                                : std::string();
+}
+
+} // namespace
+
+// Every event, on each side: the label holds exactly while hazeInputGroupName or
+// hazeOutputGroupName still names its object, and an object that ends takes only its own label
+// with it.
+TEST_CASE("binding labels: a label holds while its object does", "[integration]") {
+    const auto [event, output, holds] = GENERATE(table<Event, bool, bool>({
+        {Event::None, false, true},
+        {Event::Free, false, false},
+        {Event::FreeMrp, false, false},
+        {Event::Memset, false, false},
+        {Event::MrpUpload, false, false},
+        {Event::Declare, false, false},
+        {Event::PlainUpload, false, false},
+        {Event::Compute, false, true},
+        {Event::None, true, true},
+        {Event::Free, true, false},
+        {Event::FreeMrp, true, false},
+        {Event::Memset, true, false},
+        // An upload over an MRP output leaves it pending: hazeOutputGroupName still names it.
+        {Event::MrpUpload, true, true},
+        {Event::Declare, true, true},
+        {Event::PlainUpload, true, true},
+        {Event::Compute, true, true},
+    }));
+    const char *const label = output ? "output:z" : "input:w";
+    INFO(label << ", then " << event_name(event));
+
+    const fs::path dir = configure("haze_labels_lifecycle");
+    const Program p = record_program();
+    label_inputs(p);
+    label_outputs(p);
+    // w, an upload, or z = c0 + b0, described; labelled, then the event.
+    const std::vector<void *> v = output
+                                      ? computed(hazeAddMrp, p.c0, p.b0)
+                                      : haze::test::allocate_and_h2d_residues(residues(30), kBase);
+    const auto query = output ? hazeOutputGroupName : hazeInputGroupName;
+    if (output) {
+        REQUIRE(hazeSetOutputMetadata(v[0], &kMetadata) == HAZE_SUCCESS);
+        REQUIRE(hazeLabelOutput(v[0], label, 0) == HAZE_SUCCESS);
+    } else {
+        REQUIRE(hazeLabelInput(v[0], label, 0) == HAZE_SUCCESS);
+    }
+    const std::string before = name_of(query, v[0]);
+    REQUIRE_FALSE(before.empty());
+    const bool freed = apply(event, v, p);
+    // The contract the header states, checked on every residue before the finalize consumes the
+    // names.
+    const bool named =
+        std::ranges::all_of(v, [&](const void *r) { return name_of(query, r) == before; });
+    REQUIRE(named == holds);
+
+    REQUIRE(hazeWriteProgram() == HAZE_SUCCESS);
+    const auto nbbr = written(dir, ".nbbr");
+    const auto nbom = written(dir, ".nbom");
+    REQUIRE_FALSE(nbbr.empty());
+    REQUIRE_FALSE(nbom.empty());
+    const auto record = binding::BindingRecord::read(nbbr);
+    REQUIRE(record.find("input:x") != nullptr);
+    REQUIRE(record.find("key:relin") != nullptr);
+    REQUIRE(record.find("output:y") != nullptr);
+    REQUIRE((record.find(label) != nullptr) == holds);
+    REQUIRE(record.objects.size() == (holds ? 4U : 3U));
+    if (output)
+        REQUIRE((binding::OutputMetadata::read(nbom).find(label) != nullptr) == holds);
+
+    if (!freed)
+        haze::test::free_all_residues(v);
     free_program(p);
     REQUIRE(hazeDeviceReset() == HAZE_SUCCESS);
     fs::remove_all(dir);
