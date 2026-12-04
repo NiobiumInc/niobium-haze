@@ -517,6 +517,7 @@ add_executable(haze_tests
   test/test_upload_format.cpp
   test/test_declare_mrp.cpp
   test/test_output_metadata.cpp
+  test/test_binding_labels.cpp
   test/test_mrp_registry.cpp
   test/test_sequential_sessions.cpp
   test/test_spill_root_isolation.cpp
