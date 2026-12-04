@@ -29,10 +29,14 @@
 //   EpochState::mutex_ -> CompilerBackend::init_mutex_
 //   EpochState::mutex_ -> InputSpillStore::mutex_
 //   EpochState::mutex_ -> OutputMetadataStore::mutex_
+//   EpochState::mutex_ -> BindingLabelStore::mutex_
 //
 // The OutputMetadataStore edge: hazeSetOutputMetadata writes, and clear_state_locked clears, the
-// store under epoch_mutex_, and the finalize (collect_output_labels_locked) and the post-recording
-// hook read it there. It is a LEAF too.
+// store under epoch_mutex_, and hazeLabelOutput, the finalize (resolve_labels_locked) and the
+// post-recording hook read it there. It is a LEAF too.
+//
+// The BindingLabelStore edge: hazeLabelInput and hazeLabelOutput write, the finalize reads, and
+// clear_state_locked clears the store under epoch_mutex_. A LEAF as well.
 //
 // The InputSpillStore edge: the replay-bridge post-recording hook runs under
 // epoch_mutex_ and calls into the spill store. InputSpillStore is a LEAF like the

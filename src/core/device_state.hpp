@@ -14,6 +14,7 @@
 
 #include "core/allocator.hpp"
 #include "core/backend.hpp"
+#include "core/binding_labels.hpp"
 #include "core/config.hpp"
 #include "core/epoch.hpp"
 #include "core/input_spill.hpp"
@@ -42,6 +43,7 @@ class DeviceState {
     DeviceAllocator allocator;
     InputSpillStore input_spill;
     OutputMetadataStore output_metadata;
+    BindingLabelStore binding_labels;
     EpochState epoch;
     std::atomic<int> active_device{0};
     std::atomic<uint64_t> next_stream_id{1};

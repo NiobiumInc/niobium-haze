@@ -99,16 +99,19 @@ class EpochState {
 
     // Backs hazeSetOutputMetadata: records what the pending output `addr` belongs to is decoded
     // with, under the name output_group_name gives it. InvalidArgument for a value out of range,
-    // SourceUnavailable for an addr that is not a pending output.
+    // or one that differs from another group's under the output's label; SourceUnavailable for
+    // an addr that is not a pending output.
     std::expected<void, HazeInternalError>
     set_output_metadata(DevAddr addr, const hazeOutputMetadata &metadata) noexcept
         HAZE_EXCLUDES(mutex_);
 
-    // Back hazeLabelInput / hazeLabelOutput: name the input group input_group_name gives `addr`,
-    // or the pending output output_group_name gives it, as big polynomial `big_poly` of the
-    // object `label`. InvalidArgument for a label not valid for the call or a big_poly above
-    // 65534, SourceUnavailable for an addr with no such group. Applied at finalize
-    // (tag_labels_locked).
+    // Back hazeLabelInput / hazeLabelOutput: label the trace input input_group_name names for
+    // `addr`, or the pending output output_group_name names, as big polynomial `big_poly` of the
+    // object `label`, in binding_labels() under that name. InvalidArgument for a label not valid
+    // for the call or a big_poly above 65534, and for an output with no output metadata, no
+    // residue of a known prime, or metadata other than another group's under the same label;
+    // SourceUnavailable for an addr with no such name. Handed over at the finalize
+    // (resolve_labels_locked).
     std::expected<void, HazeInternalError> label_input(DevAddr addr, std::string_view label,
                                                        uint32_t big_poly) noexcept
         HAZE_EXCLUDES(mutex_);
@@ -213,37 +216,47 @@ class EpochState {
     EpochState() = default;
 
     // Tag pending SRP + MRP outputs for fhetch (shared by replay_and_populate and
-    // write_program); returns the binding error without clearing state. Each output tagged as an
-    // MRP, or as one residue of a known prime, lands in `exported` by name, for its label.
-    std::expected<void, HazeInternalError>
-    tag_pending_outputs_locked(std::unordered_map<std::string, niobium::fhetch::MRP> &exported)
+    // write_program); returns the binding error without clearing state.
+    std::expected<void, HazeInternalError> tag_pending_outputs_locked() HAZE_REQUIRES(mutex_);
+
+    // The MRP group `name` exports, from its residues' bindings; MissingPolyMapBinding, recorded,
+    // when one has none.
+    std::expected<niobium::fhetch::MRP, HazeInternalError>
+    group_value_locked(const std::string &name, const MrpGroupRegistry::Group &group) const
         HAZE_REQUIRES(mutex_);
 
-    // Hands every label of a live input group and of an exported output to fhetch (tag_label,
-    // and tag_output_metadata per output label), each prime at the root haze transforms it at.
-    // All or nothing: a label it cannot hand over whole (an output not exported, a prime with no
-    // root, metadata missing or differing across a label's groups) is warned about and no label
-    // goes, so the recorder writes no partial record.
-    void tag_labels_locked(const std::unordered_map<std::string, niobium::fhetch::MRP> &exported)
-        HAZE_REQUIRES(mutex_);
-
-    // One label as fhetch takes it.
+    // What the recorder takes from the labels at the finalize.
     struct HandedLabel {
         std::string label;
         uint32_t big_poly = 0;
         niobium::fhetch::MRP value;
     };
-    struct InputGroup;
-    // True while mrp_ names every addr of `group` by `name`.
-    bool input_group_live_locked(const std::string &name, const InputGroup &group) const
+    struct HandedLabels {
+        std::vector<HandedLabel> labels;
+        std::map<std::string, hazeOutputMetadata> metadata; // by output label
+    };
+    // binding_labels() as the recorder takes them: each label's value, and each output label's
+    // metadata. InvalidArgument, with the reason recorded, for a set the recorder could not write
+    // whole, or with a label of an output that is no longer pending: that output is no output of
+    // the program.
+    std::expected<HandedLabels, HazeInternalError> resolve_labels_locked() const
         HAZE_REQUIRES(mutex_);
-    // The labels of the live input groups.
-    void collect_input_labels_locked(std::vector<HandedLabel> &out) const HAZE_REQUIRES(mutex_);
-    // The output labels' groups and each label's metadata; why not, when one cannot go.
-    std::optional<std::string> collect_output_labels_locked(
-        const std::unordered_map<std::string, niobium::fhetch::MRP> &exported,
-        std::vector<HandedLabel> &out, std::map<std::string, hazeOutputMetadata> &metadata) const
+    // Hands `handed` to fhetch (tag_label, tag_output_metadata), each prime at the root haze
+    // transforms it at.
+    static void hand_labels(const HandedLabels &handed);
+    // The value the pending output `name` is exported with, or nullopt when it has none (one
+    // residue with no known prime).
+    std::optional<niobium::fhetch::MRP> output_value_locked(const std::string &name) const
         HAZE_REQUIRES(mutex_);
+    // Why the output `name` cannot take `label` now, or nullopt: it has no output metadata, no
+    // value, or metadata other than another group's under `label`.
+    std::optional<std::string> output_label_refusal_locked(const std::string &name,
+                                                           std::string_view label) const
+        HAZE_REQUIRES(mutex_);
+    // label_input and label_output, by `output`.
+    std::expected<void, HazeInternalError> set_label(DevAddr addr, std::string_view label,
+                                                     uint32_t big_poly, bool output) noexcept
+        HAZE_EXCLUDES(mutex_);
 
     // Shared finalize entry: true no-op when idle or nothing tagged, else
     // tag outputs and materialize (run_replay=false stops after the trace).
@@ -258,7 +271,15 @@ class EpochState {
     // populate shadows); defined in core/materialize.cpp to keep OpenFHE /
     // replay-bridge includes out of epoch.cpp. Never clears state — the
     // caller does that after it returns.
-    std::expected<void, HazeInternalError> materialize_epoch(bool run_replay) HAZE_REQUIRES(mutex_);
+    // `labelled`: labels were handed to the recorder, so its stop() must have written the binding
+    // record, and the output metadata when `described` (InvalidArgument otherwise).
+    struct BindingFilesExpected {
+        bool labelled = false;
+        bool described = false;
+    };
+    std::expected<void, HazeInternalError> materialize_epoch(bool run_replay,
+                                                             BindingFilesExpected expected)
+        HAZE_REQUIRES(mutex_);
 
     void clear_state_locked() noexcept HAZE_REQUIRES(mutex_);
 
@@ -278,8 +299,8 @@ class EpochState {
     // The name the outputs index will give the pending output `addr` belongs to, as
     // tag_pending_outputs_locked exports it; nullptr when `addr` is not a pending output.
     const std::string *pending_output_name_locked(DevAddr addr) const HAZE_REQUIRES(mutex_);
-    // True while `name` is a pending output's name: a pending MRP group, or a pending_outputs_
-    // entry.
+    // True while `name` is a pending output's name, as tag_pending_outputs_locked exports it: a
+    // pending MRP group, or a pending_outputs_ entry in no pending group.
     bool output_pending_locked(const std::string &name) const HAZE_REQUIRES(mutex_);
 
     void note_result_format_locked(DevAddr addr) HAZE_REQUIRES(mutex_);
@@ -301,22 +322,10 @@ class EpochState {
     std::unordered_set<DevAddr> coefficient_results_ HAZE_GUARDED_BY(mutex_);
     // MRP group bookkeeping; invariants documented on MrpGroupRegistry.
     MrpGroupRegistry mrp_ HAZE_GUARDED_BY(mutex_);
-    // A binding label (hazeLabelInput / hazeLabelOutput): big polynomial `big_poly` of `label`.
-    struct Label {
-        std::string label;
-        uint32_t big_poly = 0;
-    };
-    // Every MRP input group of this epoch by name: its residue addrs, the polynomials its upload
-    // tagged (a later compute at the same addrs rebinds poly_map_, not these), and its label.
-    // A group is live while mrp_ still names every one of its addrs by its name.
-    struct InputGroup {
-        std::vector<DevAddr> addrs;
-        niobium::fhetch::MRP value;
-        std::optional<Label> label;
-    };
-    std::unordered_map<std::string, InputGroup> input_groups_ HAZE_GUARDED_BY(mutex_);
-    // Labels of pending outputs, by the name output_group_name gives them.
-    std::unordered_map<std::string, Label> output_labels_ HAZE_GUARDED_BY(mutex_);
+    // What each MRP upload or declaration of this epoch tagged, by its group name: the value a
+    // label of it names. The trace input lasts the epoch, so a later free, upload or compute at
+    // its addrs changes poly_map_, not this.
+    std::unordered_map<std::string, niobium::fhetch::MRP> input_values_ HAZE_GUARDED_BY(mutex_);
     uint64_t input_counter_ HAZE_GUARDED_BY(mutex_) = 0;
     uint64_t output_counter_ HAZE_GUARDED_BY(mutex_) = 0;
     bool recording_ HAZE_GUARDED_BY(mutex_) = false;

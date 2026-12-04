@@ -13,9 +13,10 @@
 //
 // hazeLabelInput / hazeLabelOutput: the labels reach the written program as its binding record
 // and output metadata, each limb at its upload's or output's trace address and each prime at the
-// root haze transforms it at; a call that cannot label is refused, a re-upload drops its group's
-// label, a label holds while its input group or output does and takes no other with it, a label set
-// that cannot go whole writes neither file, and no label outlives its epoch.
+// root haze transforms it at; a label lasts the epoch whatever happens at its addresses, and one
+// whose output stops being pending fails the finalize; what can be refused at the call is, a label
+// set that cannot make one record fails the finalize with nothing recorded, and no label outlives
+// its epoch.
 
 #include "integration_helpers.hpp"
 #include "math/math-hal.h"
@@ -289,18 +290,53 @@ TEST_CASE("binding labels: the refusals", "[integration]") {
         REQUIRE(hazeLabelInput(p.y0[0], "input:x", 0) == HAZE_ERROR_SOURCE_UNAVAILABLE);
         REQUIRE(hazeLabelOutput(p.c0[0], "output:y", 0) == HAZE_ERROR_SOURCE_UNAVAILABLE);
     }
+    SECTION("an output not described yet") {
+        const std::vector<void *> z = computed(hazeAddMrp, p.c0, p.b0);
+        REQUIRE(hazeLabelOutput(z[0], "output:z", 0) == HAZE_ERROR_INVALID_VALUE);
+        REQUIRE(hazeSetOutputMetadata(z[0], &kMetadata) == HAZE_SUCCESS);
+        REQUIRE(hazeLabelOutput(z[0], "output:z", 0) == HAZE_SUCCESS);
+        haze::test::free_all_residues(z);
+    }
+    SECTION("an output decoded other than its label's other group") {
+        hazeOutputMetadata other = kMetadata;
+        other.slots = 16;
+        REQUIRE(hazeSetOutputMetadata(p.y1[0], &other) == HAZE_SUCCESS);
+        REQUIRE(hazeLabelOutput(p.y0[0], "output:y", 0) == HAZE_SUCCESS);
+        REQUIRE(hazeLabelOutput(p.y1[0], "output:y", 1) == HAZE_ERROR_INVALID_VALUE);
+    }
+    SECTION("metadata changed under a label to other than its other group's") {
+        label_outputs(p);
+        hazeOutputMetadata other = kMetadata;
+        other.slots = 16;
+        REQUIRE(hazeSetOutputMetadata(p.y1[0], &other) == HAZE_ERROR_INVALID_VALUE);
+        REQUIRE(hazeSetOutputMetadata(p.y1[0], &kMetadata) == HAZE_SUCCESS);
+    }
+    SECTION("an output that is no residue of a known prime") {
+        // A copy of a plain upload: no prime was ever declared for its bytes.
+        const std::vector<void *> plain = haze::test::allocate_and_h2d_residues(
+            {haze::test::make_residue(kBase[0], 41, kRingDim)});
+        void *copy = nullptr;
+        REQUIRE(hazeMalloc(&copy, kBytes) == HAZE_SUCCESS);
+        REQUIRE(hazeMemcpy(copy, plain[0], kBytes, HAZE_MEMCPY_DEVICE_TO_DEVICE) == HAZE_SUCCESS);
+        REQUIRE(hazeTagOutput(copy) == HAZE_SUCCESS);
+        REQUIRE(hazeSetOutputMetadata(copy, &kMetadata) == HAZE_SUCCESS);
+        REQUIRE(hazeLabelOutput(copy, "output:w", 0) == HAZE_ERROR_INVALID_VALUE);
+        REQUIRE(hazeFree(copy) == HAZE_SUCCESS);
+        haze::test::free_all_residues(plain);
+    }
 
     free_program(p);
     REQUIRE(hazeDeviceReset() == HAZE_SUCCESS);
     fs::remove_all(dir);
 }
 
-TEST_CASE("binding labels: a re-upload drops its group's label", "[integration]") {
+TEST_CASE("binding labels: a re-upload is another trace input", "[integration]") {
     const fs::path dir = configure("haze_labels_reupload");
     const Program p = record_program();
+    const std::string first = input_group_name(p.c0[0]);
     label_inputs(p);
     label_outputs(p);
-    // c0's addresses take another upload: a new group, unlabelled until labelled again.
+    // c0's addresses take another upload: another trace input, unlabelled until labelled.
     const auto again = residues(21);
     std::vector<const void *> hosts;
     hosts.reserve(again.size());
@@ -309,19 +345,22 @@ TEST_CASE("binding labels: a re-upload drops its group's label", "[integration]"
     REQUIRE(hazeMemcpyMrp(p.c0.data(), hosts.data(), kBytes, HAZE_MEMCPY_HOST_TO_DEVICE,
                           kBase.data(), kBase.size()) == HAZE_SUCCESS);
 
-    SECTION("left unlabelled: input:x has no big polynomial 0, so no file") {
-        REQUIRE(hazeWriteProgram() == HAZE_SUCCESS);
-        require_no_binding_files(dir);
-    }
-    SECTION("labelled again: the new group alone is big polynomial 0") {
-        const std::string fresh = input_group_name(p.c0[0]);
-        REQUIRE(hazeLabelInput(p.c0[0], "input:x", 0) == HAZE_SUCCESS);
+    SECTION("left unlabelled: input:x keeps the first upload as big polynomial 0") {
         REQUIRE(hazeWriteProgram() == HAZE_SUCCESS);
         const auto nbbr = written(dir, ".nbbr");
         REQUIRE_FALSE(nbbr.empty());
         const auto record = binding::BindingRecord::read(nbbr);
         REQUIRE(addresses_of(*record.find("input:x"), 0) ==
-                read_ids(haze::test::mrp2::input_file(dir, fresh, ".ids")));
+                read_ids(haze::test::mrp2::input_file(dir, first, ".ids")));
+    }
+    SECTION("labelled the same: big polynomial 0 named twice fails the finalize") {
+        REQUIRE(hazeLabelInput(p.c0[0], "input:x", 0) == HAZE_SUCCESS);
+        REQUIRE(hazeWriteProgram() == HAZE_ERROR_INVALID_VALUE);
+        REQUIRE_FALSE(fs::exists(dir / "fhetch_replay.json"));
+        // Nothing was recorded and every label dropped: the next finalize writes the program
+        // without them.
+        REQUIRE(hazeWriteProgram() == HAZE_SUCCESS);
+        require_no_binding_files(dir);
     }
 
     free_program(p);
@@ -412,20 +451,23 @@ std::string name_of(hazeError_t (*query)(const void *, char *, size_t), const vo
 
 } // namespace
 
-// Every event, on each side: the label holds exactly while hazeInputGroupName or
-// hazeOutputGroupName still names its object, and an object that ends takes only its own label
-// with it.
-TEST_CASE("binding labels: a label holds while its object does", "[integration]") {
+// Every event, on each side: an input's label holds, at its upload's trace addresses, whatever
+// happens at its addresses. An output's holds while hazeOutputGroupName still names the output;
+// once it does not, the finalize fails and drops every label, since the record would lack a big
+// polynomial its caller named.
+TEST_CASE("binding labels: what a label follows", "[integration]") {
     const auto [event, output, holds] = GENERATE(table<Event, bool, bool>({
+        // An input's label follows its trace input, which the program reads all epoch.
         {Event::None, false, true},
-        {Event::Free, false, false},
-        {Event::FreeMrp, false, false},
-        {Event::Memset, false, false},
-        {Event::MrpUpload, false, false},
-        {Event::Declare, false, false},
-        {Event::PlainUpload, false, false},
+        {Event::Free, false, true},
+        {Event::FreeMrp, false, true},
+        {Event::Memset, false, true},
+        {Event::MrpUpload, false, true},
+        {Event::Declare, false, true},
+        {Event::PlainUpload, false, true},
         {Event::Compute, false, true},
         {Event::None, true, true},
+        // An output freed or cleared before the finalize is no output of the program.
         {Event::Free, true, false},
         {Event::FreeMrp, true, false},
         {Event::Memset, true, false},
@@ -456,25 +498,38 @@ TEST_CASE("binding labels: a label holds while its object does", "[integration]"
     const std::string before = name_of(query, v[0]);
     REQUIRE_FALSE(before.empty());
     const bool freed = apply(event, v, p);
-    // The contract the header states, checked on every residue before the finalize consumes the
-    // names.
-    const bool named =
-        std::ranges::all_of(v, [&](const void *r) { return name_of(query, r) == before; });
-    REQUIRE(named == holds);
+    // An output's contract as the header states it, checked on every residue before the
+    // finalize consumes the names.
+    if (output) {
+        const bool named =
+            std::ranges::all_of(v, [&](const void *r) { return name_of(query, r) == before; });
+        REQUIRE(named == holds);
+    }
 
-    REQUIRE(hazeWriteProgram() == HAZE_SUCCESS);
-    const auto nbbr = written(dir, ".nbbr");
-    const auto nbom = written(dir, ".nbom");
-    REQUIRE_FALSE(nbbr.empty());
-    REQUIRE_FALSE(nbom.empty());
-    const auto record = binding::BindingRecord::read(nbbr);
-    REQUIRE(record.find("input:x") != nullptr);
-    REQUIRE(record.find("key:relin") != nullptr);
-    REQUIRE(record.find("output:y") != nullptr);
-    REQUIRE((record.find(label) != nullptr) == holds);
-    REQUIRE(record.objects.size() == (holds ? 4U : 3U));
-    if (output)
-        REQUIRE((binding::OutputMetadata::read(nbom).find(label) != nullptr) == holds);
+    if (!holds) {
+        // Nothing recorded, every label dropped: the next finalize writes the program without them.
+        REQUIRE(hazeWriteProgram() == HAZE_ERROR_INVALID_VALUE);
+        REQUIRE_FALSE(fs::exists(dir / "fhetch_replay.json"));
+        REQUIRE(hazeWriteProgram() == HAZE_SUCCESS);
+        require_no_binding_files(dir);
+    } else {
+        REQUIRE(hazeWriteProgram() == HAZE_SUCCESS);
+        const auto nbbr = written(dir, ".nbbr");
+        const auto nbom = written(dir, ".nbom");
+        REQUIRE_FALSE(nbbr.empty());
+        REQUIRE_FALSE(nbom.empty());
+        const auto record = binding::BindingRecord::read(nbbr);
+        REQUIRE(record.find("input:x") != nullptr);
+        REQUIRE(record.find("key:relin") != nullptr);
+        REQUIRE(record.find("output:y") != nullptr);
+        REQUIRE(record.find(label) != nullptr);
+        REQUIRE(record.objects.size() == 4U);
+        if (output)
+            REQUIRE(binding::OutputMetadata::read(nbom).find(label) != nullptr);
+        else
+            REQUIRE(addresses_of(*record.find(label), 0) ==
+                    read_ids(haze::test::mrp2::input_file(dir, before, ".ids")));
+    }
 
     if (!freed)
         haze::test::free_all_residues(v);
@@ -483,45 +538,54 @@ TEST_CASE("binding labels: a label holds while its object does", "[integration]"
     fs::remove_all(dir);
 }
 
-TEST_CASE("binding labels: a label set that cannot go whole writes neither file", "[integration]") {
+TEST_CASE("binding labels: a label set that cannot make one record fails the finalize",
+          "[integration]") {
     const fs::path dir = configure("haze_labels_not_whole");
-    const Program p = record_program();
+    Program p = record_program();
     label_inputs(p);
 
-    SECTION("an output label without output metadata") {
-        const std::vector<void *> z = computed(hazeAddMrp, p.c0, p.b0);
-        REQUIRE(hazeLabelOutput(z[0], "output:z", 0) == HAZE_SUCCESS);
-        label_outputs(p);
-        REQUIRE(hazeWriteProgram() == HAZE_SUCCESS);
-        require_no_binding_files(dir);
-        haze::test::free_all_residues(z);
-    }
-    SECTION("an output label with a group that has no output metadata") {
-        const std::vector<void *> z0 = computed(hazeAddMrp, p.c0, p.b0);
-        const std::vector<void *> z1 = computed(hazeAddMrp, p.c1, p.a0);
-        REQUIRE(hazeSetOutputMetadata(z0[0], &kMetadata) == HAZE_SUCCESS);
-        REQUIRE(hazeLabelOutput(z0[0], "output:z", 0) == HAZE_SUCCESS);
-        REQUIRE(hazeLabelOutput(z1[0], "output:z", 1) == HAZE_SUCCESS);
-        label_outputs(p);
-        REQUIRE(hazeWriteProgram() == HAZE_SUCCESS);
-        require_no_binding_files(dir);
-        haze::test::free_all_residues(z0);
-        haze::test::free_all_residues(z1);
-    }
-    SECTION("an output label whose groups are decoded differently") {
-        hazeOutputMetadata other = kMetadata;
-        other.slots = 16;
-        REQUIRE(hazeSetOutputMetadata(p.y1[0], &other) == HAZE_SUCCESS);
-        label_outputs(p);
-        REQUIRE(hazeWriteProgram() == HAZE_SUCCESS);
-        require_no_binding_files(dir);
-    }
     SECTION("a big polynomial of an object left out") {
         REQUIRE(hazeLabelOutput(p.y0[0], "output:y", 0) == HAZE_SUCCESS);
         REQUIRE(hazeLabelOutput(p.y1[0], "output:y", 2) == HAZE_SUCCESS);
-        REQUIRE(hazeWriteProgram() == HAZE_SUCCESS);
-        require_no_binding_files(dir);
     }
+    SECTION("a big polynomial named twice") {
+        REQUIRE(hazeLabelOutput(p.y0[0], "output:y", 0) == HAZE_SUCCESS);
+        REQUIRE(hazeLabelOutput(p.y1[0], "output:y", 0) == HAZE_SUCCESS);
+    }
+    SECTION("an input's big polynomial named twice") {
+        REQUIRE(hazeLabelInput(p.c1[0], "input:x", 0) == HAZE_SUCCESS);
+        label_outputs(p);
+    }
+    SECTION("one big polynomial of a labelled output freed before the finalize") {
+        // y0 is still an output; y1 is none, so output:y has no big polynomial 1.
+        label_outputs(p);
+        REQUIRE(hazeFreeMrp(p.y1.data(), p.y1.size()) == HAZE_SUCCESS);
+        p.y1.clear();
+    }
+    // Nothing recorded, every label dropped: the next finalize writes the program without them.
+    REQUIRE(hazeWriteProgram() == HAZE_ERROR_INVALID_VALUE);
+    REQUIRE_FALSE(fs::exists(dir / "fhetch_replay.json"));
+    REQUIRE(hazeWriteProgram() == HAZE_SUCCESS);
+    require_no_binding_files(dir);
+
+    free_program(p);
+    REQUIRE(hazeDeviceReset() == HAZE_SUCCESS);
+    fs::remove_all(dir);
+}
+
+// What haze cannot see is the recorder's to refuse: the program is written, without the files,
+// and the finalize fails.
+TEST_CASE("binding labels: a set the recorder refuses fails the finalize", "[integration]") {
+    const fs::path dir = configure("haze_labels_recorder_refuses");
+    const Program p = record_program();
+    label_inputs(p);
+    label_outputs(p);
+    // c0's upload, as is, also tagged an output and labelled: its limbs under two labels.
+    REQUIRE(hazeTagOutput(p.c0[0]) == HAZE_SUCCESS);
+    REQUIRE(hazeSetOutputMetadata(p.c0[0], &kMetadata) == HAZE_SUCCESS);
+    REQUIRE(hazeLabelOutput(p.c0[0], "output:c", 0) == HAZE_SUCCESS);
+    REQUIRE(hazeWriteProgram() == HAZE_ERROR_INVALID_VALUE);
+    require_no_binding_files(dir);
 
     free_program(p);
     REQUIRE(hazeDeviceReset() == HAZE_SUCCESS);

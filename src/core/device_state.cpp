@@ -14,6 +14,7 @@
 
 #include "common/errors.hpp"
 #include "common/log.hpp"
+#include "core/binding_labels.hpp"
 #include "core/config.hpp"
 #include "core/output_metadata.hpp"
 
@@ -87,6 +88,9 @@ InputSpillStore &input_spill() noexcept {
 }
 OutputMetadataStore &output_metadata() noexcept {
     return device_state().output_metadata;
+}
+BindingLabelStore &binding_labels() noexcept {
+    return device_state().binding_labels;
 }
 EpochState &epoch() noexcept {
     return device_state().epoch;
