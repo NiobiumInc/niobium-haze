@@ -84,6 +84,7 @@ class MrpGroupRegistry {
     // Pending-group view for flush-time export (resolved through the latest
     // registration).
     bool has_pending() const { return !pending_.empty(); }
+    bool is_pending(const std::string &name) const { return pending_.contains(name); }
     std::vector<std::string> pending_names() const;
     const Group *find(const std::string &name) const;
 

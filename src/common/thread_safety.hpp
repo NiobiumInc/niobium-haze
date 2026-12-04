@@ -31,7 +31,8 @@
 //   EpochState::mutex_ -> OutputMetadataStore::mutex_
 //
 // The OutputMetadataStore edge: hazeSetOutputMetadata writes, and clear_state_locked clears, the
-// store under epoch_mutex_, and the post-recording hook reads it there. It is a LEAF too.
+// store under epoch_mutex_, and the finalize (collect_output_labels_locked) and the post-recording
+// hook read it there. It is a LEAF too.
 //
 // The InputSpillStore edge: the replay-bridge post-recording hook runs under
 // epoch_mutex_ and calls into the spill store. InputSpillStore is a LEAF like the

@@ -786,6 +786,13 @@ const std::string *EpochState::pending_output_name_locked(DevAddr addr) const {
     return nullptr;
 }
 
+bool EpochState::output_pending_locked(const std::string &name) const {
+    if (mrp_.is_pending(name))
+        return true;
+    const auto &outputs = pending_outputs_;
+    return std::ranges::any_of(outputs, [&](const auto &entry) { return entry.second == name; });
+}
+
 std::expected<std::string, HazeInternalError> EpochState::output_group_name(DevAddr addr) noexcept {
     HazeLockGuard lock(mutex_);
     try {
@@ -921,8 +928,13 @@ std::optional<std::string> EpochState::collect_output_labels_locked(
     std::map<std::string, hazeOutputMetadata> &metadata) const {
     for (const auto &[name, label] : output_labels_) {
         const auto value = exported.find(name);
-        if (value == exported.end())
+        if (value == exported.end()) {
+            // An output no longer pending (hazeOutputGroupName names it no more) drops its label,
+            // as an input group no longer live drops its own.
+            if (!output_pending_locked(name))
+                continue;
             return label.label + " names output " + name + ", which is no residue of a known prime";
+        }
         out.push_back(
             HandedLabel{.label = label.label, .big_poly = label.big_poly, .value = value->second});
         // Every group, not only the label: the recorder sees one metadata per label, so it
@@ -950,6 +962,10 @@ void EpochState::tag_labels_locked(const std::unordered_map<std::string, fhetch:
                                      "uploads");
         return;
     }
+    // tag_label throws only on an MRP missing a residue of its base, or on another number of
+    // roots than primes. Every value here is a from_pairs of polynomials haze holds, a residue
+    // for each prime, and transform_roots gives one root per prime, so only an allocation can
+    // throw, which fails the finalize as any other would.
     for (const auto &l : labels)
         fhetch::tag_label(l.label, l.big_poly, l.value, transform_roots(l.value));
     for (const auto &[label, m] : metadata)
