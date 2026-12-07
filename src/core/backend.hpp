@@ -55,6 +55,10 @@ class CompilerBackend {
     // trace); replay() must be invoked separately.
     static bool stop_recording() noexcept;
 
+    // True when the last stop_recording() wrote the program's binding record, and its output
+    // metadata too when `with_metadata` (each beside the trace, as <program>.nbbr / .nbom).
+    [[nodiscard]] static bool wrote_binding_files(bool with_metadata) noexcept;
+
     // Drop the vendor-side captured input/output registries (mirrors
     // haze's per-epoch clear).
     static void clear_captured() noexcept;

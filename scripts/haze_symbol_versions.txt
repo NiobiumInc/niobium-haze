@@ -16,6 +16,7 @@ hazeDeviceCanAccessPeer@@HAZE_1.0
 hazeDeviceEnablePeerAccess@@HAZE_1.0
 hazeDeviceReset@@HAZE_1.0
 hazeDeviceSynchronize@@HAZE_1.0
+hazeDropLabels@@HAZE_1.5
 hazeEventCreate@@HAZE_1.0
 hazeEventCreateWithFlags@@HAZE_1.0
 hazeEventDestroy@@HAZE_1.0
@@ -43,6 +44,8 @@ hazeINTTMrp@@HAZE_1.0
 hazeInputGroupName@@HAZE_1.0
 hazeIsHalfModulus@@HAZE_1.0
 hazeIsHalfModulusMrp@@HAZE_1.0
+hazeLabelInput@@HAZE_1.5
+hazeLabelOutput@@HAZE_1.5
 hazeMalloc@@HAZE_1.0
 hazeMallocAsync@@HAZE_1.0
 hazeMallocMrp@@HAZE_1.0

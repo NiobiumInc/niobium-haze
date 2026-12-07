@@ -29,6 +29,7 @@
 #include <niobium/compiler.h>
 #include <niobium/openfhe/probes.h>
 #include <string>
+#include <system_error>
 #include <utility>
 
 // Defined in vendor/niobium-fhetch/src/local_replay.cpp, linked in via
@@ -180,6 +181,20 @@ bool CompilerBackend::stop_recording() noexcept {
     } catch (...) {
         record_internal_error(HazeInternalError::BackendReplayFailed,
                               "CompilerBackend::stop_recording");
+        return false;
+    }
+}
+
+bool CompilerBackend::wrote_binding_files(bool with_metadata) noexcept {
+    try {
+        const std::filesystem::path dir = niobium::compiler().get_program_directory();
+        const std::string program = niobium::compiler().program_name();
+        std::error_code ec;
+        return std::filesystem::exists(dir / (program + ".nbbr"), ec) &&
+               (!with_metadata || std::filesystem::exists(dir / (program + ".nbom"), ec));
+    } catch (...) {
+        record_internal_error(HazeInternalError::BackendReplayFailed,
+                              "CompilerBackend::wrote_binding_files");
         return false;
     }
 }
