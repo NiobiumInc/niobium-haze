@@ -36,7 +36,7 @@
 // post-recording hook read it there. It is a LEAF too.
 //
 // The BindingLabelStore edge: hazeLabelInput and hazeLabelOutput write, the finalize reads, and
-// clear_state_locked clears the store under epoch_mutex_. A LEAF as well.
+// hazeDropLabels and clear_state_locked clear the store under epoch_mutex_. A LEAF as well.
 //
 // The InputSpillStore edge: the replay-bridge post-recording hook runs under
 // epoch_mutex_ and calls into the spill store. InputSpillStore is a LEAF like the

@@ -251,6 +251,11 @@ extern "C" hazeError_t hazeLabelOutput(const void *ptr, const char *label,
     return set_internal_result(haze::label_output(haze::to_dev_addr(ptr), label, big_poly));
 }
 
+extern "C" hazeError_t hazeDropLabels(void) noexcept {
+    haze::drop_labels();
+    return HAZE_SUCCESS;
+}
+
 extern "C" hazeError_t hazeMemset(void *dev_ptr, int value, size_t count) noexcept {
     if (dev_ptr == nullptr)
         return set_error(HAZE_ERROR_INVALID_VALUE);
