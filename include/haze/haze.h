@@ -183,13 +183,13 @@ HAZE_API hazeError_t hazeSetOutputMetadata(const void *ptr,
 //
 // Each prime is declared as haze transforms it: at the root hazeFheParams::twiddle_generators
 // names, or at none, which the recorder takes as the minimal primitive 2N-th root. Labels go to the
-// recorder at the epoch's finalize and are dropped with it. A program with labels is written with
-// both files, or its finalize fails: before recording anything, hazeFlush and hazeWriteProgram
-// return HAZE_ERROR_INVALID_VALUE for a label set that cannot make one binding record (an object
-// with a big polynomial named twice or left out, or a labelled output freed or cleared), record
-// nothing and drop every label, so the caller can label again, or flush without labels. Should
-// the recorder still refuse the labels (it warns why), the program is written without the two
-// files and the finalize returns HAZE_ERROR_INVALID_VALUE.
+// recorder at the epoch's finalize and are dropped with it, or before it by hazeDropLabels. A
+// program with labels is written with both files, or its finalize fails: before recording
+// anything, hazeFlush and hazeWriteProgram return HAZE_ERROR_INVALID_VALUE for a label set that
+// cannot make one binding record (an object with a big polynomial named twice or left out, or a
+// labelled output freed or cleared), record nothing and drop every label, so the caller can label
+// again, or flush without labels. Should the recorder still refuse the labels (it warns why), the
+// program is written without the two files and the finalize returns HAZE_ERROR_INVALID_VALUE.
 //
 // NULL `ptr`/`label`, a label that is not valid for its call or a `big_poly` above 65534 returns
 // HAZE_ERROR_INVALID_VALUE, as hazeLabelOutput does for an output with no output metadata yet, with
@@ -201,6 +201,15 @@ HAZE_API hazeError_t hazeLabelInput(const void *ptr, const char *label,
                                     uint32_t big_poly) HAZE_NOEXCEPT;
 HAZE_API hazeError_t hazeLabelOutput(const void *ptr, const char *label,
                                      uint32_t big_poly) HAZE_NOEXCEPT;
+
+// hazeDropLabels: drop every binding label of the epoch, inputs' and outputs' alike, so that the
+// finalize writes the program without the two files unless the caller labels again. It is for a
+// caller that labels each upload while hazeInputGroupName still names it and learns only later,
+// from a value no label can name, that the program must take no uploads: a label follows its
+// trace input once the upload is freed, so no other call takes it back. What the outputs are
+// decoded with (hazeSetOutputMetadata) stays. Always HAZE_SUCCESS; with no label it changes
+// nothing.
+HAZE_API hazeError_t hazeDropLabels(void) HAZE_NOEXCEPT;
 
 // hazeDeclareMrp: record `dst[0..base_len)` as one MRP input of `count` bytes per residue,
 // residue i under prime base[i], exactly as hazeMemcpyMrp(H2D) would, but without its words:

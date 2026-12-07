@@ -118,6 +118,9 @@ class EpochState {
     std::expected<void, HazeInternalError> label_output(DevAddr addr, std::string_view label,
                                                         uint32_t big_poly) noexcept
         HAZE_EXCLUDES(mutex_);
+    // Backs hazeDropLabels: empties binding_labels(), under mutex_ so that no finalize is
+    // reading them.
+    void drop_labels() noexcept HAZE_EXCLUDES(mutex_);
 
     void reset() noexcept HAZE_EXCLUDES(mutex_);
 
@@ -387,6 +390,9 @@ std::expected<void, HazeInternalError> label_input(DevAddr addr, std::string_vie
                                                    uint32_t big_poly) noexcept;
 std::expected<void, HazeInternalError> label_output(DevAddr addr, std::string_view label,
                                                     uint32_t big_poly) noexcept;
+
+// Backs hazeDropLabels (EpochState::drop_labels).
+void drop_labels() noexcept;
 
 // Backs hazeFlush (EpochState::replay_and_populate).
 std::expected<void, HazeInternalError> flush() noexcept;

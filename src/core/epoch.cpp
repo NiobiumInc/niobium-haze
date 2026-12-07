@@ -930,6 +930,11 @@ EpochState::label_output(DevAddr addr, std::string_view label, uint32_t big_poly
     return set_label(addr, label, big_poly, /*output=*/true);
 }
 
+void EpochState::drop_labels() noexcept {
+    HazeLockGuard lock(mutex_);
+    binding_labels().clear();
+}
+
 std::expected<void, HazeInternalError> EpochState::set_label(DevAddr addr, std::string_view label,
                                                              uint32_t big_poly,
                                                              bool output) noexcept {
@@ -1087,6 +1092,10 @@ std::expected<void, HazeInternalError> label_input(DevAddr addr, std::string_vie
 std::expected<void, HazeInternalError> label_output(DevAddr addr, std::string_view label,
                                                     uint32_t big_poly) noexcept {
     return epoch().label_output(addr, label, big_poly);
+}
+
+void drop_labels() noexcept {
+    epoch().drop_labels();
 }
 
 std::expected<void, HazeInternalError> flush() noexcept {

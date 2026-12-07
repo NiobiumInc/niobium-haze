@@ -69,9 +69,10 @@ HAZE_1.4 {
     hazeSetOutputMetadata;
 } HAZE_1.3;
 
-# hazeLabelInput and hazeLabelOutput are new here.
+# hazeLabelInput, hazeLabelOutput and hazeDropLabels are new here.
 HAZE_1.5 {
   global:
+    hazeDropLabels;
     hazeLabelInput;
     hazeLabelOutput;
 } HAZE_1.4;

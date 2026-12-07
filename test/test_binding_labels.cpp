@@ -15,8 +15,8 @@
 // and output metadata, each limb at its upload's or output's trace address and each prime at the
 // root haze transforms it at; a label lasts the epoch whatever happens at its addresses, and one
 // whose output stops being pending fails the finalize; what can be refused at the call is, a label
-// set that cannot make one record fails the finalize with nothing recorded, and no label outlives
-// its epoch.
+// set that cannot make one record fails the finalize with nothing recorded, no label outlives
+// its epoch, and hazeDropLabels drops every one before it.
 
 #include "integration_helpers.hpp"
 #include "math/math-hal.h"
@@ -609,6 +609,73 @@ TEST_CASE("binding labels: none outlives its epoch", "[integration]") {
 
     free_program(first);
     free_program(second);
+    REQUIRE(hazeDeviceReset() == HAZE_SUCCESS);
+    fs::remove_all(dir);
+}
+
+// A caller that labelled its uploads as they came and then meets a value no label can name drops
+// them all, the labels of uploads it has freed included; it can label again after.
+TEST_CASE("binding labels: hazeDropLabels drops every one", "[integration]") {
+    const fs::path dir = configure("haze_labels_dropped");
+    Program p = record_program();
+    label_inputs(p);
+    label_outputs(p);
+
+    SECTION("the program is written without them") {
+        REQUIRE(hazeDropLabels() == HAZE_SUCCESS);
+        REQUIRE(hazeWriteProgram() == HAZE_SUCCESS);
+        require_no_binding_files(dir);
+    }
+    SECTION("an input's label goes after its upload was freed, and cannot be given again") {
+        // Freed and not dropped, x's label is written ("what a label follows").
+        const void *const c0 = p.c0[0];
+        haze::test::free_all_residues(p.c0);
+        haze::test::free_all_residues(p.c1);
+        p.c0.clear();
+        p.c1.clear();
+        REQUIRE(hazeDropLabels() == HAZE_SUCCESS);
+        REQUIRE(hazeLabelInput(c0, "input:x", 0) == HAZE_ERROR_SOURCE_UNAVAILABLE);
+        REQUIRE(hazeWriteProgram() == HAZE_SUCCESS);
+        require_no_binding_files(dir);
+    }
+    SECTION("the labels given after it are the program's, and the output metadata stays") {
+        REQUIRE(hazeDropLabels() == HAZE_SUCCESS);
+        // y is not described again: hazeLabelOutput refuses an output with no output metadata.
+        label_outputs(p);
+        REQUIRE(hazeLabelInput(p.b0[0], "key:relin", 0) == HAZE_SUCCESS);
+        REQUIRE(hazeLabelInput(p.a0[0], "key:relin", 1) == HAZE_SUCCESS);
+        REQUIRE(hazeWriteProgram() == HAZE_SUCCESS);
+        const auto nbbr = written(dir, ".nbbr");
+        const auto nbom = written(dir, ".nbom");
+        REQUIRE_FALSE(nbbr.empty());
+        REQUIRE_FALSE(nbom.empty());
+        const auto record = binding::BindingRecord::read(nbbr);
+        REQUIRE(record.objects.size() == 2U);
+        REQUIRE(record.find("input:x") == nullptr);
+        REQUIRE(record.find("key:relin") != nullptr);
+        REQUIRE(record.find("output:y") != nullptr);
+        REQUIRE(binding::OutputMetadata::read(nbom).find("output:y") != nullptr);
+    }
+
+    free_program(p);
+    REQUIRE(hazeDeviceReset() == HAZE_SUCCESS);
+    fs::remove_all(dir);
+}
+
+TEST_CASE("binding labels: hazeDropLabels with none changes nothing", "[integration]") {
+    REQUIRE(hazeDeviceReset() == HAZE_SUCCESS);
+    REQUIRE(hazeDropLabels() == HAZE_SUCCESS); // before the device is configured
+    const fs::path dir = configure("haze_labels_drop_none");
+    const Program p = record_program();
+    REQUIRE(hazeDropLabels() == HAZE_SUCCESS);
+    label_inputs(p);
+    label_outputs(p);
+    REQUIRE(hazeWriteProgram() == HAZE_SUCCESS);
+    const auto nbbr = written(dir, ".nbbr");
+    REQUIRE_FALSE(nbbr.empty());
+    REQUIRE(binding::BindingRecord::read(nbbr).objects.size() == 3U);
+
+    free_program(p);
     REQUIRE(hazeDeviceReset() == HAZE_SUCCESS);
     fs::remove_all(dir);
 }

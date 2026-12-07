@@ -15,7 +15,8 @@
 // input or output each one names: big polynomial `big_poly` of the object `label`. A label
 // follows its name, not an address: the trace input an upload tagged is read by the program for
 // the whole epoch, whatever later happens at its addresses. EpochState sets the labels, hands
-// them to the recorder at the finalize and clears them with the epoch.
+// them to the recorder at the finalize and clears them with the epoch, or before it when the
+// caller drops them (hazeDropLabels).
 #pragma once
 
 #include "common/thread_safety.hpp"

@@ -16,6 +16,7 @@ hazeDeviceCanAccessPeer@@HAZE_1.0
 hazeDeviceEnablePeerAccess@@HAZE_1.0
 hazeDeviceReset@@HAZE_1.0
 hazeDeviceSynchronize@@HAZE_1.0
+hazeDropLabels@@HAZE_1.5
 hazeEventCreate@@HAZE_1.0
 hazeEventCreateWithFlags@@HAZE_1.0
 hazeEventDestroy@@HAZE_1.0
