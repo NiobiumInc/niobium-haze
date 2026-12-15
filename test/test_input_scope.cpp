@@ -17,6 +17,7 @@
 
 #include "integration_helpers.hpp"
 
+#include <bit>
 #include <catch2/catch_message.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <cstddef>
@@ -36,6 +37,13 @@
 #include <vector>
 
 namespace {
+
+// An enum value no enumerator names, built from raw bits so the compiler sees no constant
+// out-of-range conversion (GCC 14 rejects static_cast<hazeInputScope>(7) under -Wconversion).
+hazeInputScope scope_from_raw(int raw) {
+    static_assert(sizeof(hazeInputScope) == sizeof(int));
+    return std::bit_cast<hazeInputScope>(raw);
+}
 
 constexpr uint64_t kRingDim = 4096;
 constexpr std::size_t kBytes = kRingDim * sizeof(uint64_t);
@@ -285,8 +293,7 @@ TEST_CASE("input scope: an unknown value is refused and hazeDeviceReset restores
     std::filesystem::remove_all(program_name);
     configure(program_name, base);
     REQUIRE(hazeSetInputScope(HAZE_INPUT_SCOPE_FIXED) == HAZE_SUCCESS);
-    // NOLINTNEXTLINE(clang-analyzer-optin.core.EnumCastOutOfRange)
-    CHECK(hazeSetInputScope(static_cast<hazeInputScope>(7)) == HAZE_ERROR_INVALID_VALUE);
+    CHECK(hazeSetInputScope(scope_from_raw(7)) == HAZE_ERROR_INVALID_VALUE);
     // The refused call left FIXED in place.
     const auto fixed_src = haze::test::allocate_and_h2d_residues(residues_for(base, 0xE500ULL));
     CHECK(count_of(record_src_plus_src(program_name, fixed_src[0]), "\"scope\"") == 1);
