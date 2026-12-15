@@ -237,6 +237,18 @@ extern "C" hazeError_t hazeSetOutputMetadata(const void *ptr,
     return set_internal_result(haze::set_output_metadata(haze::to_dev_addr(ptr), *metadata));
 }
 
+extern "C" hazeError_t hazeSetInputScope(hazeInputScope scope) noexcept {
+    switch (scope) {
+    case HAZE_INPUT_SCOPE_PER_REQUEST:
+        haze::set_input_scope(niobium::fhetch::InputScope::PerRequest);
+        return HAZE_SUCCESS;
+    case HAZE_INPUT_SCOPE_FIXED:
+        haze::set_input_scope(niobium::fhetch::InputScope::Fixed);
+        return HAZE_SUCCESS;
+    }
+    return set_error(HAZE_ERROR_INVALID_VALUE);
+}
+
 extern "C" hazeError_t hazeMemset(void *dev_ptr, int value, size_t count) noexcept {
     if (dev_ptr == nullptr)
         return set_error(HAZE_ERROR_INVALID_VALUE);

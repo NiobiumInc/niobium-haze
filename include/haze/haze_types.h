@@ -115,6 +115,12 @@ typedef enum {
     HAZE_POLY_FORMAT_EVALUATION = 0,
     HAZE_POLY_FORMAT_COEFFICIENT = 1,
 } hazePolyFormat;
+
+// How long the inputs that uploads record hold their values; see hazeSetInputScope.
+typedef enum {
+    HAZE_INPUT_SCOPE_PER_REQUEST = 0,
+    HAZE_INPUT_SCOPE_FIXED = 1,
+} hazeInputScope;
 // NOLINTEND(cppcoreguidelines-use-enum-class,performance-enum-size)
 
 typedef struct {

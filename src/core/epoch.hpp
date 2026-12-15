@@ -103,6 +103,9 @@ class EpochState {
 
     void reset() noexcept HAZE_EXCLUDES(mutex_);
 
+    // Backs hazeSetInputScope: the scope later uploads record their inputs with.
+    void set_input_scope(niobium::fhetch::InputScope scope) noexcept HAZE_EXCLUDES(mutex_);
+
     // ---- Locked methods (caller holds mutex_) ----
 
     // Initialise the compiler backend (idempotent) and start recording.
@@ -237,6 +240,16 @@ class EpochState {
 
     void note_result_format_locked(DevAddr addr) HAZE_REQUIRES(mutex_);
 
+    // An upload is writing `addrs`: they take upload_scope_ (fixed_uploads_ gains or drops
+    // them). Called before the upload's first fallible step, since the new bytes are the
+    // addresses' bytes from then on whether or not the tag lands.
+    void note_upload_scope_locked(std::span<const DevAddr> addrs) noexcept HAZE_REQUIRES(mutex_);
+
+    // The scope an input entry carrying `addrs` is tagged with: Fixed only when every one of
+    // them holds bytes an upload made under HAZE_INPUT_SCOPE_FIXED.
+    niobium::fhetch::InputScope recorded_scope_locked(std::span<const DevAddr> addrs) const noexcept
+        HAZE_REQUIRES(mutex_);
+
     // Lock order: see the canonical DAG in common/thread_safety.hpp
     // (epoch → allocator only; config scalars are read lock-free).
     HazeMutex mutex_;
@@ -252,6 +265,13 @@ class EpochState {
     // Addrs whose materialized shadow holds a coefficient-form result, so promoting it to an
     // input keeps that form. Outlives clear_state_locked, as the shadow does.
     std::unordered_set<DevAddr> coefficient_results_ HAZE_GUARDED_BY(mutex_);
+    // hazeSetInputScope's setting, read by every upload.
+    niobium::fhetch::InputScope
+        upload_scope_ HAZE_GUARDED_BY(mutex_) = niobium::fhetch::InputScope::PerRequest;
+    // Addrs whose current bytes an upload made under HAZE_INPUT_SCOPE_FIXED. Address-scoped
+    // like the spilled residue they describe, so it outlives clear_state_locked; dropped on
+    // invalidate, on a compute result, on a per-request re-upload, and at reset.
+    std::unordered_set<DevAddr> fixed_uploads_ HAZE_GUARDED_BY(mutex_);
     // MRP group bookkeeping; invariants documented on MrpGroupRegistry.
     MrpGroupRegistry mrp_ HAZE_GUARDED_BY(mutex_);
     uint64_t input_counter_ HAZE_GUARDED_BY(mutex_) = 0;
@@ -322,5 +342,8 @@ std::expected<void, HazeInternalError> copy_device_to_device(DevAddr dst, DevAdd
 // H2D-time eager-tag: register the H2D'd buffer at `addr` as a fhetch input
 // (EpochState::tag_h2d_input_locked).
 std::expected<void, HazeInternalError> tag_h2d_input(DevAddr addr) noexcept;
+
+// Backs hazeSetInputScope (EpochState::set_input_scope).
+void set_input_scope(niobium::fhetch::InputScope scope) noexcept;
 
 } // namespace haze

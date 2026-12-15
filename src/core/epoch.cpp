@@ -122,6 +122,7 @@ void EpochState::invalidate(DevAddr addr) noexcept {
     addr_modulus_.erase(addr);
     undeclared_uploads_.erase(addr);
     coefficient_results_.erase(addr);
+    fixed_uploads_.erase(addr);
     // Bytes are address-scoped now: an invalidated addr's on-disk residue, if any,
     // no longer describes anything live. Safe unconditionally -- bind_name snapshots
     // a tag's residue onto its own file at tag time, so freeing addr afterward (a
@@ -203,7 +204,9 @@ EpochState::lookup_or_create_locked(DevAddr addr) {
     fhetch::Polynomial poly;
     try {
         poly = fhetch::Polynomial::zeros(ring_dim, *format);
-        fhetch::tag_input(name, poly);
+        // A cross-epoch reuse of an upload keeps that upload's scope; a promoted
+        // compute result or memset shadow is in no fixed upload, so it is per-request.
+        fhetch::tag_input(name, poly, recorded_scope_locked(std::span<const DevAddr>(&addr, 1)));
         poly_map_.emplace(addr, poly);
     } catch (...) {
         if (promoted_this_call) {
@@ -233,6 +236,7 @@ void EpochState::store_compute_result_locked(DevAddr addr, niobium::fhetch::Poly
     poly_map_.insert_or_assign(addr, std::move(poly));
     undeclared_uploads_.erase(addr);
     coefficient_results_.erase(addr);
+    fixed_uploads_.erase(addr);
     // A no-modulus (kCopyModulus) result drops any stale entry so a later
     // copy/automorph can't recover a previous occupant's modulus here.
     if (modulus != kCopyModulus)
@@ -308,6 +312,7 @@ std::expected<void, HazeInternalError> EpochState::copy_result_locked(DevAddr ds
 
 std::expected<void, HazeInternalError> EpochState::tag_h2d_input_locked(DevAddr addr) noexcept {
     coefficient_results_.erase(addr);
+    note_upload_scope_locked(std::span<const DevAddr>(&addr, 1));
     // No recording (failed init): keep H2D as a plain shadow write and skip
     // the tag; a later compute fails at require_recording_locked.
     if (!recording_) {
@@ -356,7 +361,7 @@ std::expected<void, HazeInternalError> EpochState::tag_h2d_input_locked(DevAddr 
     // exactly the shape the refusal exists to make loud.
     try {
         fhetch::Polynomial poly = fhetch::Polynomial::zeros(ring_dim, fhetch::Format::Evaluation);
-        fhetch::tag_input(name, poly);
+        fhetch::tag_input(name, poly, recorded_scope_locked(std::span<const DevAddr>(&addr, 1)));
         // New H2D bytes overwrite the binding, drop any output tag and stale
         // modulus, and mark the addr as carrying bytes no prime was declared for
         // (MRP-group claims stay, but the query index's entry does not: this
@@ -391,6 +396,7 @@ EpochState::tag_h2d_mrp_input_locked(std::span<const DevAddr> addrs,
                                      fhetch::Format format) noexcept {
     for (DevAddr a : addrs)
         coefficient_results_.erase(a);
+    note_upload_scope_locked(addrs);
     // No recording (failed init): keep H2D as a plain shadow write and skip the
     // tag, matching tag_h2d_input_locked.
     if (!recording_) {
@@ -484,7 +490,7 @@ EpochState::tag_h2d_mrp_input_locked(std::span<const DevAddr> addrs,
         pairs.reserve(addrs.size());
         for (std::size_t i = 0; i < addrs.size(); ++i)
             pairs.emplace_back(fhetch::Polynomial::zeros(ring_dim, format), moduli[i]);
-        fhetch::tag_input(name, fhetch::MRP::from_pairs(pairs));
+        fhetch::tag_input(name, fhetch::MRP::from_pairs(pairs), recorded_scope_locked(addrs));
         for (std::size_t i = 0; i < addrs.size(); ++i) {
             // The caller declared this residue's prime, so bind it rather than
             // erasing as the modulus-less single-H2D path must.
@@ -697,6 +703,7 @@ std::expected<void, HazeInternalError> EpochState::tag_output(DevAddr addr) noex
 std::expected<void, HazeInternalError>
 EpochState::tag_declared_mrp_input_locked(std::span<const DevAddr> addrs,
                                           std::span<const uint64_t> moduli) noexcept {
+    note_upload_scope_locked(addrs);
     if (!recording_) {
         return {};
     }
@@ -708,7 +715,7 @@ EpochState::tag_declared_mrp_input_locked(std::span<const DevAddr> addrs,
         for (std::size_t i = 0; i < addrs.size(); ++i)
             pairs.emplace_back(fhetch::Polynomial::zeros(ring_dim, fhetch::Format::Evaluation),
                                moduli[i]);
-        fhetch::tag_input(name, fhetch::MRP::from_pairs(pairs));
+        fhetch::tag_input(name, fhetch::MRP::from_pairs(pairs), recorded_scope_locked(addrs));
         for (std::size_t i = 0; i < addrs.size(); ++i) {
             fhetch::bind_modulus(pairs[i].first, moduli[i]);
             poly_map_.insert_or_assign(addrs[i], pairs[i].first);
@@ -789,6 +796,8 @@ void EpochState::reset() noexcept {
     HazeLockGuard lock(mutex_);
     clear_state_locked();
     coefficient_results_.clear();
+    fixed_uploads_.clear();
+    upload_scope_ = fhetch::InputScope::PerRequest;
     // reset_for_epoch resets fhetch's recording registries and counters, none of
     // which the imminent compiler teardown needs. This control-plane call always
     // precedes CompilerBackend::reset_compiler() (DeviceState::reset()), which
@@ -867,6 +876,43 @@ std::expected<void, HazeInternalError> copy_device_to_device(DevAddr dst, DevAdd
 std::expected<void, HazeInternalError> tag_h2d_input(DevAddr addr) noexcept {
     EpochSession session;
     return epoch().tag_h2d_input_locked(addr);
+}
+
+void EpochState::set_input_scope(fhetch::InputScope scope) noexcept {
+    HazeLockGuard lock(mutex_);
+    upload_scope_ = scope;
+}
+
+void EpochState::note_upload_scope_locked(std::span<const DevAddr> addrs) noexcept {
+    if (upload_scope_ != fhetch::InputScope::Fixed) {
+        for (DevAddr a : addrs)
+            fixed_uploads_.erase(a);
+        return;
+    }
+    try {
+        for (DevAddr a : addrs)
+            fixed_uploads_.insert(a);
+    } catch (...) {
+        // Out of memory growing the set: leave the whole upload per-request, the
+        // scope that can never serve stale bytes, rather than half of it fixed.
+        for (DevAddr a : addrs)
+            fixed_uploads_.erase(a);
+    }
+}
+
+fhetch::InputScope
+EpochState::recorded_scope_locked(std::span<const DevAddr> addrs) const noexcept {
+    if (addrs.empty())
+        return fhetch::InputScope::PerRequest;
+    for (DevAddr a : addrs) {
+        if (!fixed_uploads_.contains(a))
+            return fhetch::InputScope::PerRequest;
+    }
+    return fhetch::InputScope::Fixed;
+}
+
+void set_input_scope(fhetch::InputScope scope) noexcept {
+    epoch().set_input_scope(scope);
 }
 
 } // namespace haze

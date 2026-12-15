@@ -168,6 +168,22 @@ HAZE_API hazeError_t hazeSetOutputMetadata(const void *ptr,
 HAZE_API hazeError_t hazeDeclareMrp(void *const *dst, size_t count, const uint64_t *base,
                                     size_t base_len) HAZE_NOEXCEPT;
 
+// hazeSetInputScope: the scope the uploads made from now on (hazeMemcpy / hazeMemcpyAsync H2D,
+// hazeMemcpyMrp / hazeMemcpyMrpFormat H2D, hazeDeclareMrp) give the program inputs they record.
+// HAZE_INPUT_SCOPE_PER_REQUEST, the default, is an input whose values may change from one serve
+// of the written program to the next, and records exactly what an upload recorded before this
+// call existed. HAZE_INPUT_SCOPE_FIXED is an input whose values are the same in every serve
+// (model weights, a database): its entry in the program's inputs index gains "scope": "fixed",
+// so a replay that serves the program again may keep it on the device; nothing else recorded
+// changes. An address keeps the scope of the upload that last wrote it for as long as it holds
+// those bytes, including in a later epoch's recording that reads it without re-uploading; a
+// compute result or D2D copy stored there, hazeMemset, hazeFree, or a re-upload under the
+// other scope ends that. The setting is process-wide (like hazeSetDevice, not per stream or
+// thread), is not recorded, never starts or finalizes an epoch, and returns to
+// HAZE_INPUT_SCOPE_PER_REQUEST at hazeDeviceReset. Any other value returns
+// HAZE_ERROR_INVALID_VALUE and leaves the setting as it was.
+HAZE_API hazeError_t hazeSetInputScope(hazeInputScope scope) HAZE_NOEXCEPT;
+
 // hazeMallocMrp reserves `num_residues` device polynomials for one MRP group under a single
 // allocator lock and writes their addresses into `ptrs[0..num_residues)` (all non-null on
 // success); `num_residues` is the group's residue count (the `base_len` passed to the MRP

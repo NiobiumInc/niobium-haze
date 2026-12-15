@@ -513,6 +513,7 @@ add_executable(haze_tests
   test/test_invariant_regressions.cpp
   test/test_error_detail.cpp
   test/test_input_entries.cpp
+  test/test_input_scope.cpp
   test/test_input_spill.cpp
   test/test_upload_format.cpp
   test/test_declare_mrp.cpp
