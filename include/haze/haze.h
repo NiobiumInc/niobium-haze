@@ -184,6 +184,13 @@ HAZE_API hazeError_t hazeDeclareMrp(void *const *dst, size_t count, const uint64
 // HAZE_ERROR_INVALID_VALUE and leaves the setting as it was.
 HAZE_API hazeError_t hazeSetInputScope(hazeInputScope scope) HAZE_NOEXCEPT;
 
+// hazeGetInputScope: writes the scope hazeSetInputScope last set (HAZE_INPUT_SCOPE_PER_REQUEST
+// before any call and after hazeDeviceReset) into `*scope`, so a caller can set a scope for a
+// few uploads and then put back the one it found, without ending a window an outer caller
+// opened. A null `scope` returns HAZE_ERROR_INVALID_VALUE. It records nothing and never
+// starts or finalizes an epoch.
+HAZE_API hazeError_t hazeGetInputScope(hazeInputScope *scope) HAZE_NOEXCEPT;
+
 // hazeMallocMrp reserves `num_residues` device polynomials for one MRP group under a single
 // allocator lock and writes their addresses into `ptrs[0..num_residues)` (all non-null on
 // success); `num_residues` is the group's residue count (the `base_len` passed to the MRP

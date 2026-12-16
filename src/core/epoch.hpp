@@ -105,6 +105,8 @@ class EpochState {
 
     // Backs hazeSetInputScope: the scope later uploads record their inputs with.
     void set_input_scope(niobium::fhetch::InputScope scope) noexcept HAZE_EXCLUDES(mutex_);
+    // Backs hazeGetInputScope: the scope set_input_scope last set.
+    niobium::fhetch::InputScope input_scope() noexcept HAZE_EXCLUDES(mutex_);
 
     // ---- Locked methods (caller holds mutex_) ----
 
@@ -345,5 +347,8 @@ std::expected<void, HazeInternalError> tag_h2d_input(DevAddr addr) noexcept;
 
 // Backs hazeSetInputScope (EpochState::set_input_scope).
 void set_input_scope(niobium::fhetch::InputScope scope) noexcept;
+
+// Backs hazeGetInputScope (EpochState::input_scope).
+niobium::fhetch::InputScope input_scope() noexcept;
 
 } // namespace haze

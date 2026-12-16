@@ -249,6 +249,15 @@ extern "C" hazeError_t hazeSetInputScope(hazeInputScope scope) noexcept {
     return set_error(HAZE_ERROR_INVALID_VALUE);
 }
 
+extern "C" hazeError_t hazeGetInputScope(hazeInputScope *scope) noexcept {
+    if (scope == nullptr)
+        return set_error(HAZE_ERROR_INVALID_VALUE);
+    *scope = haze::input_scope() == niobium::fhetch::InputScope::Fixed
+                 ? HAZE_INPUT_SCOPE_FIXED
+                 : HAZE_INPUT_SCOPE_PER_REQUEST;
+    return HAZE_SUCCESS;
+}
+
 extern "C" hazeError_t hazeMemset(void *dev_ptr, int value, size_t count) noexcept {
     if (dev_ptr == nullptr)
         return set_error(HAZE_ERROR_INVALID_VALUE);

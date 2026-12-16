@@ -883,6 +883,11 @@ void EpochState::set_input_scope(fhetch::InputScope scope) noexcept {
     upload_scope_ = scope;
 }
 
+fhetch::InputScope EpochState::input_scope() noexcept {
+    HazeLockGuard lock(mutex_);
+    return upload_scope_;
+}
+
 void EpochState::note_upload_scope_locked(std::span<const DevAddr> addrs) noexcept {
     if (upload_scope_ != fhetch::InputScope::Fixed) {
         for (DevAddr a : addrs)
@@ -913,6 +918,10 @@ EpochState::recorded_scope_locked(std::span<const DevAddr> addrs) const noexcept
 
 void set_input_scope(fhetch::InputScope scope) noexcept {
     epoch().set_input_scope(scope);
+}
+
+fhetch::InputScope input_scope() noexcept {
+    return epoch().input_scope();
 }
 
 } // namespace haze

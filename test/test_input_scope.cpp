@@ -14,6 +14,7 @@
 // "scope": "fixed", and nothing else in the recorded inputs changes. With the default scope,
 // and with HAZE_INPUT_SCOPE_PER_REQUEST set explicitly, the inputs index and every input's
 // .bin/.ids are byte-identical to a recording that never calls hazeSetInputScope.
+// hazeGetInputScope reads the setting back, so windows can nest: each puts back what it found.
 
 #include "integration_helpers.hpp"
 
@@ -303,6 +304,83 @@ TEST_CASE("input scope: an unknown value is refused and hazeDeviceReset restores
     const auto src = haze::test::allocate_and_h2d_residues(residues_for(base, 0xE500ULL));
     CHECK(count_of(record_src_plus_src(program_name, src[0]), "\"scope\"") == 0);
     haze::test::free_all_residues(src);
+    REQUIRE(hazeDeviceReset() == HAZE_SUCCESS);
+    std::filesystem::remove_all(program_name);
+}
+
+namespace {
+
+hazeInputScope current_scope() {
+    hazeInputScope scope = scope_from_raw(7);
+    REQUIRE(hazeGetInputScope(&scope) == HAZE_SUCCESS);
+    return scope;
+}
+
+// A window as a library opens one: note the scope, set `scope`, upload, put the noted one back.
+std::vector<void *> upload_in_window(hazeInputScope scope, const std::vector<uint64_t> &base,
+                                     uint64_t seed) {
+    const hazeInputScope saved = current_scope();
+    REQUIRE(hazeSetInputScope(scope) == HAZE_SUCCESS);
+    auto ptrs = haze::test::allocate_and_h2d_residues(residues_for(base, seed));
+    REQUIRE(hazeSetInputScope(saved) == HAZE_SUCCESS);
+    return ptrs;
+}
+
+} // namespace
+
+TEST_CASE("input scope: hazeGetInputScope reads back the setting", "[integration]") {
+    const std::vector<uint64_t> base = {kQ0};
+    const std::string program_name = "haze_input_scope_get";
+    std::filesystem::remove_all(program_name);
+    configure(program_name, base); // hazeDeviceReset first
+    CHECK(current_scope() == HAZE_INPUT_SCOPE_PER_REQUEST);
+    CHECK(hazeGetInputScope(nullptr) == HAZE_ERROR_INVALID_VALUE);
+    REQUIRE(hazeSetInputScope(HAZE_INPUT_SCOPE_FIXED) == HAZE_SUCCESS);
+    CHECK(current_scope() == HAZE_INPUT_SCOPE_FIXED);
+    // A refused value leaves the setting, and so the getter, as it was.
+    CHECK(hazeSetInputScope(scope_from_raw(7)) == HAZE_ERROR_INVALID_VALUE);
+    CHECK(current_scope() == HAZE_INPUT_SCOPE_FIXED);
+    REQUIRE(hazeSetInputScope(HAZE_INPUT_SCOPE_PER_REQUEST) == HAZE_SUCCESS);
+    CHECK(current_scope() == HAZE_INPUT_SCOPE_PER_REQUEST);
+    REQUIRE(hazeSetInputScope(HAZE_INPUT_SCOPE_FIXED) == HAZE_SUCCESS);
+    REQUIRE(hazeDeviceReset() == HAZE_SUCCESS);
+    CHECK(current_scope() == HAZE_INPUT_SCOPE_PER_REQUEST);
+    std::filesystem::remove_all(program_name);
+}
+
+TEST_CASE("input scope: nested windows put back the scope they found", "[integration]") {
+    const std::vector<uint64_t> base = {kQ0};
+    const std::string program_name = "haze_input_scope_nested";
+    std::filesystem::remove_all(program_name);
+    configure(program_name, base);
+
+    // An inner fixed window inside an outer fixed one leaves the outer one open: the upload
+    // made after the inner window closes is still fixed.
+    REQUIRE(hazeSetInputScope(HAZE_INPUT_SCOPE_FIXED) == HAZE_SUCCESS);
+    const auto inner = upload_in_window(HAZE_INPUT_SCOPE_FIXED, base, 0xF600ULL);
+    CHECK(current_scope() == HAZE_INPUT_SCOPE_FIXED);
+    const auto after_inner = haze::test::allocate_and_h2d_residues(residues_for(base, 0xF700ULL));
+    // A per-request window inside the fixed one: its upload is per-request, the outer window
+    // is fixed again after it.
+    const auto per_request = upload_in_window(HAZE_INPUT_SCOPE_PER_REQUEST, base, 0xF800ULL);
+    CHECK(current_scope() == HAZE_INPUT_SCOPE_FIXED);
+    REQUIRE(hazeSetInputScope(HAZE_INPUT_SCOPE_PER_REQUEST) == HAZE_SUCCESS);
+    // A fixed window with no outer window closes back to per-request.
+    const auto alone = upload_in_window(HAZE_INPUT_SCOPE_FIXED, base, 0xF900ULL);
+    CHECK(current_scope() == HAZE_INPUT_SCOPE_PER_REQUEST);
+    const auto after_alone = haze::test::allocate_and_h2d_residues(residues_for(base, 0xFA00ULL));
+
+    CHECK(count_of(record_src_plus_src(program_name, inner[0]), "\"scope\"") == 1);
+    CHECK(count_of(record_src_plus_src(program_name, after_inner[0]), "\"scope\"") == 1);
+    CHECK(count_of(record_src_plus_src(program_name, per_request[0]), "\"scope\"") == 0);
+    CHECK(count_of(record_src_plus_src(program_name, alone[0]), "\"scope\"") == 1);
+    CHECK(count_of(record_src_plus_src(program_name, after_alone[0]), "\"scope\"") == 0);
+
+    haze::test::free_all_residues(inner);
+    haze::test::free_all_residues(after_inner);
+    haze::test::free_all_residues(per_request);
+    haze::test::free_all_residues(alone);
+    haze::test::free_all_residues(after_alone);
     REQUIRE(hazeDeviceReset() == HAZE_SUCCESS);
     std::filesystem::remove_all(program_name);
 }

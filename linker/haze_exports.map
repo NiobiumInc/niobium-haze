@@ -69,8 +69,9 @@ HAZE_1.4 {
     hazeSetOutputMetadata;
 } HAZE_1.3;
 
-# hazeSetInputScope is new here.
+# hazeSetInputScope and hazeGetInputScope are new here.
 HAZE_1.5 {
   global:
+    hazeGetInputScope;
     hazeSetInputScope;
 } HAZE_1.4;
