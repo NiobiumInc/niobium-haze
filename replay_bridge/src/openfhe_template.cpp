@@ -14,7 +14,7 @@
 #include "common/log.hpp"
 #include "core/backend.hpp" // haze::backend().ensure_initialized — one shared vendor bring-up
 #include "core/config.hpp"  // haze::config_finalized — require the frozen config before bootstrap
-#include "core/input_spill.hpp"     // haze::input_spill() — flush-time consumer of spilled residues
+#include "core/input_spill.hpp"     // haze::input_spill() — flush-time reader of spilled residues
 #include "core/output_metadata.hpp" // haze::output_metadata() — what each output is decoded with
 #include "cryptocontext-ser.h"
 #include "key/key-ser.h"
@@ -454,12 +454,13 @@ void on_post_recording(const HookCtx &hctx) {
                 return;
             }
             // Every non-key input is tagged (and its residues spilled) at H2D or op-time
-            // promotion, so take_named() is unconditional; a miss fails the flush loudly
-            // rather than falling back to some other source.
-            auto spilled = haze::input_spill().take_named(rec.name);
+            // promotion, so read_named() is unconditional; a miss fails the flush loudly
+            // rather than falling back to some other source. Read, not taken: the upload
+            // files are written from the same snapshots after the recorder stops.
+            auto spilled = haze::input_spill().read_named(rec.name);
             if (!spilled) {
                 std::ostringstream body;
-                body << "input '" << rec.name << "': spill take failed (HazeInternalError="
+                body << "input '" << rec.name << "': spill read failed (HazeInternalError="
                      << static_cast<int>(spilled.error()) << ")";
                 log_hook_error(body.str());
                 return;

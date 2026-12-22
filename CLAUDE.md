@@ -248,7 +248,7 @@ matches:
 
 1. `Check clang-format` — runs `clang-format --dry-run -Werror` over
    every first-party `.cpp` / `.hpp` / `.h` / `.c` under `src/`,
-   `include/`, `replay_bridge/`, `test/`. The CI gate, the
+   `include/`, `replay_bridge/`, `nbbf_files/`, `test/`. The CI gate, the
    `haze-clang-format` flake check, and the local script all dispatch
    through `scripts/clang-format.sh` so behavior matches across all
    three. Reproduce locally:
@@ -265,7 +265,8 @@ matches:
    from any subdirectory.
 
 2. `clang-tidy` — `clang-tidy --warnings-as-errors='*'` over first-party
-   `src/`, `replay_bridge/`, `test/` `.cpp` files. Rides the configured
+   `src/`, `replay_bridge/`, `test/` `.cpp` files, and `nbbf_files/` when the
+   build was configured with `HAZE_WITH_NBBF=ON`. Rides the configured
    `compile_commands.json` and must report zero warnings. Shares its
    lint definition with the flake check via `scripts/clang-tidy.sh`.
    Reproduce locally (after `make build`):
@@ -391,6 +392,29 @@ replay_bridge/                OpenFHE-using helper that synthesizes
                               stay out of libhaze sources. libhaze links
                               the bridge for niobium::fhetch::result(...)
                               symbol resolution.
+
+nbbf_files/                   The one translation unit that includes the nbbf
+                              library: write_upload_files
+                              (src/core/upload_files.hpp), which after a
+                              finalize writes the labelled inputs, keys and
+                              constants as <program>.{inputs,keys,constants}.nbbf
+                              with a label index (.nbli) each, and its test.
+                              Built only with HAZE_WITH_NBBF=ON
+                              (`make NBBF_DIR=<prefix>`); otherwise
+                              src/core/upload_files_none.cpp stands in and
+                              a recording writes none. The file names and
+                              the removal of an earlier recording's files
+                              are in src/core/upload_files.cpp, in every
+                              build. Only the constants file belongs to a
+                              published program: it is written durably and
+                              a failure to write it fails the finalize. The
+                              inputs and keys files are a convenience for
+                              tests and local tooling that nothing may
+                              require: a failure to write one is a warning.
+                              Outside src/ and test/ so the lint sweeps of a
+                              build without nbbf never meet a source they
+                              cannot compile; scripts/clang-tidy.sh lints it
+                              when the build's compile database has it.
 ```
 
 ### The lazy record-and-replay execution model
@@ -463,7 +487,8 @@ input's residue as an address-keyed file (`addr_<hex>.spill`) under the root
 of that address is served from disk instead of the (evicted) shadow. Reset
 removes the whole root, so it is named after the program dir: processes with
 distinct program dirs never share one. Per-recording name snapshots are
-hardlinks taken at tag time (`bind_name`) and are what feed the replay bridge;
+hardlinks taken at tag time (`bind_name`); the replay bridge and the upload-file
+writer each read them (`read_named`) and `clear_names` retires them with the epoch;
 `put()` always writes then renames, so a re-upload lands on a fresh inode and
 an existing hardlink keeps referencing the bytes it had at snapshot time.
 Entries are erased on overwrite, memset, or free, and the whole store is
@@ -544,6 +569,14 @@ Two-tier lookup, identical between Makefile and CMakeLists.txt:
    checkout.
 2. `vendor/niobium-fhetch` (submodule) — for standalone builds. Run
    `make sync` to populate.
+
+The nbbf library is optional, off by default, and found as an installed CMake
+package, never vendored: `make NBBF_DIR=<install prefix>` passes
+`-DHAZE_WITH_NBBF=ON -Dnbbf_DIR=<prefix>/lib/cmake/nbbf`, and without `NBBF_DIR`
+passes `-DHAZE_WITH_NBBF=OFF`. `ON` requires the package and a static library
+(configuring fails otherwise), since libhaze absorbs it and exports only the haze
+C ABI. There is no "use it if found" setting. CI does not have nbbf yet, so it
+builds and lints only the `OFF` configuration.
 
 `OPENFHE_INSTALL_DIR` similarly defaults to
 `<fhetch>/vendor/lib/openfhe`; pass `EXTERNAL_OPENFHE=1` plus an explicit

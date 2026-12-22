@@ -42,14 +42,14 @@ namespace haze {
 // name-scoped path at call time, at zero bytes copied. Because put() always renames a
 // fresh inode over the addr path, a name's hardlink keeps referencing the OLD inode after
 // any later put/erase touches that addr, so a still-pending tag can never see bytes from
-// a compute result, hazeFree, memset, or re-upload reusing that same address. take_named
-// reads and erases only the name-scoped links; the addr-scoped records above are
-// untouched by either call. A bind_name that fails partway -- including a rejected
-// re-registration -- drops the name's named_records_ entry entirely and removes every
+// a compute result, hazeFree, memset, or re-upload reusing that same address. read_named
+// reads only the name-scoped links, and clear_names removes only them; the addr-scoped
+// records above are untouched by either call. A bind_name that fails partway -- including a
+// rejected re-registration -- drops the name's named_records_ entry entirely and removes every
 // snapshot file up to whichever is larger, this attempt's progress or the previous
 // registration's length, rather than leaving either referenced by nothing. It is a
 // lock-DAG leaf and must never call into epoch, allocator, or backend. Names passed to
-// bind_name/take_named must be a single path component (no '/').
+// bind_name/read_named must be a single path component (no '/').
 class InputSpillStore {
   public:
     // The root for an ABSOLUTE program directory (precondition; the backend records it
@@ -100,13 +100,18 @@ class InputSpillStore {
     [[nodiscard]] std::expected<void, HazeInternalError>
     bind_name(const std::string &name, std::vector<DevAddr> &&addrs) noexcept HAZE_EXCLUDES(mutex_);
 
-    // Reads the name's snapshotted residues IN ORDER and erases them (the name-scoped
-    // copies only -- addr-scoped records are untouched). Unknown name is
-    // SpillRecordMissing. A read failure leaves the record intact and retriable; once every
-    // read succeeds the record is retired unconditionally, even if deleting a snapshot file
-    // then fails -- a retry sees SpillRecordMissing, never a half-deleted record.
+    // Reads the name's snapshotted residues IN ORDER and leaves them in place, so each
+    // writer of the finalize (the replay bridge, the upload files) reads them itself and no
+    // residue is held in memory between the two; clear_names() retires them with the epoch.
+    // Unknown name, or one bound to no residue, is SpillRecordMissing; a snapshot that cannot be
+    // read is SpillIoFailed, and the record stays.
     [[nodiscard]] std::expected<NamedResidues, HazeInternalError>
-    take_named(const std::string &name) noexcept HAZE_EXCLUDES(mutex_);
+    read_named(const std::string &name) const noexcept HAZE_EXCLUDES(mutex_);
+
+    // The form the name's residues were put with, without reading them; nullopt for an
+    // unknown name.
+    [[nodiscard]] std::optional<niobium::fhetch::Format>
+    named_format(const std::string &name) const noexcept HAZE_EXCLUDES(mutex_);
 
     // An input recorded without its words (hazeDeclareMrp): nothing is spilled; the
     // flush writes its addresses and an empty word file. SpillIoFailed (the name

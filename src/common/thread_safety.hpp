@@ -39,8 +39,10 @@
 // hazeDropLabels and clear_state_locked clear the store under epoch_mutex_. A LEAF as well.
 //
 // The InputSpillStore edge: the replay-bridge post-recording hook runs under
-// epoch_mutex_ and calls into the spill store. InputSpillStore is a LEAF like the
-// allocator: its code must never call into epoch, allocator, or backend.
+// epoch_mutex_ and calls into the spill store, and so does the upload-file writer
+// (write_upload_files, core/upload_files.hpp), which the finalize calls after the
+// recorder stops. InputSpillStore is a LEAF like the allocator: its code must never
+// call into epoch, allocator, or backend.
 //
 // The init_mutex_ edge: first-compute bring-up takes init_mutex_ while holding
 // epoch_mutex_ (EpochState::ensure_recording_locked calls ensure_initialized and

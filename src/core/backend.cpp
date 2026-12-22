@@ -28,6 +28,7 @@
 #include <iterator>
 #include <niobium/compiler.h>
 #include <niobium/openfhe/probes.h>
+#include <optional>
 #include <string>
 #include <system_error>
 #include <utility>
@@ -185,13 +186,30 @@ bool CompilerBackend::stop_recording() noexcept {
     }
 }
 
-bool CompilerBackend::wrote_binding_files(bool with_metadata) noexcept {
+std::optional<std::filesystem::path> CompilerBackend::program_stem() noexcept {
     try {
-        const std::filesystem::path dir = niobium::compiler().get_program_directory();
-        const std::string program = niobium::compiler().program_name();
+        return niobium::compiler().get_program_directory() / niobium::compiler().program_name();
+    } catch (...) {
+        record_internal_error(HazeInternalError::BackendReplayFailed,
+                              "CompilerBackend::program_stem");
+        return std::nullopt;
+    }
+}
+
+std::filesystem::path CompilerBackend::binding_record_path(const std::filesystem::path &stem) {
+    return stem.string() + ".nbbr";
+}
+
+std::filesystem::path CompilerBackend::output_metadata_path(const std::filesystem::path &stem) {
+    return stem.string() + ".nbom";
+}
+
+bool CompilerBackend::wrote_binding_files(const std::filesystem::path &stem,
+                                          bool with_metadata) noexcept {
+    try {
         std::error_code ec;
-        return std::filesystem::exists(dir / (program + ".nbbr"), ec) &&
-               (!with_metadata || std::filesystem::exists(dir / (program + ".nbom"), ec));
+        return std::filesystem::exists(binding_record_path(stem), ec) &&
+               (!with_metadata || std::filesystem::exists(output_metadata_path(stem), ec));
     } catch (...) {
         record_internal_error(HazeInternalError::BackendReplayFailed,
                               "CompilerBackend::wrote_binding_files");

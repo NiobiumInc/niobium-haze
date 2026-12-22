@@ -18,6 +18,7 @@
 #include <atomic>
 #include <expected>
 #include <filesystem>
+#include <optional>
 
 namespace haze {
 
@@ -55,9 +56,20 @@ class CompilerBackend {
     // trace); replay() must be invoked separately.
     static bool stop_recording() noexcept;
 
-    // True when the last stop_recording() wrote the program's binding record, and its output
-    // metadata too when `with_metadata` (each beside the trace, as <program>.nbbr / .nbom).
-    [[nodiscard]] static bool wrote_binding_files(bool with_metadata) noexcept;
+    // "<program directory>/<program name>": what the recorder's files of this program start
+    // with ("<stem>.nbbr", "<stem>.nbom"), or nullopt, recorded, when the recorder cannot say.
+    [[nodiscard]] static std::optional<std::filesystem::path> program_stem() noexcept;
+
+    // The binding record, and the output metadata, of the program at `stem`.
+    [[nodiscard]] static std::filesystem::path
+    binding_record_path(const std::filesystem::path &stem);
+    [[nodiscard]] static std::filesystem::path
+    output_metadata_path(const std::filesystem::path &stem);
+
+    // Whether the last stop_recording() wrote the binding record of the program at `stem`, and
+    // its output metadata too when `with_metadata`.
+    [[nodiscard]] static bool wrote_binding_files(const std::filesystem::path &stem,
+                                                  bool with_metadata) noexcept;
 
     // Drop the vendor-side captured input/output registries (mirrors
     // haze's per-epoch clear).

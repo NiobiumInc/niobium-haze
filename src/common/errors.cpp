@@ -55,6 +55,7 @@ hazeError_t to_public_error(HazeInternalError err) noexcept {
     case HazeInternalError::PoolMapDesync:
     case HazeInternalError::SpillIoFailed:
     case HazeInternalError::SpillRecordMissing:
+    case HazeInternalError::UploadFileFailed:
         return HAZE_ERROR_INTERNAL;
     }
     // Unreachable: the switch is exhaustive, but if a new variant skips this table
@@ -110,6 +111,8 @@ const char *internal_error_name(HazeInternalError err) noexcept {
         return "input spill store I/O failure or misuse";
     case HazeInternalError::SpillRecordMissing:
         return "input spill record not found for the given name";
+    case HazeInternalError::UploadFileFailed:
+        return "upload file not written";
     }
     return "unknown";
 }

@@ -19,6 +19,12 @@
 #   EXTERNAL_OPENFHE         1 if a parent built OpenFHE and pointed
 #                            OPENFHE_INSTALL_DIR at it; we skip the openfhe
 #                            build target chain.
+#   NBBF_DIR                 Prefix of an installed nbbf library (static, PIC;
+#                            CMake package under lib/cmake/nbbf). Set, it
+#                            configures with HAZE_WITH_NBBF=ON and a finalize
+#                            also writes the labelled inputs, keys and
+#                            constants as NBBF upload files; unset (the
+#                            default), HAZE_WITH_NBBF=OFF and none are written.
 #   NIOBIUM_COMPILER_ROOT    Path to a niobium-compiler checkout containing
 #                            build/nbcc_fhetch_replay (release) or
 #                            dbuild/nbcc_fhetch_replay (debug). Required for
@@ -111,6 +117,7 @@ endif
 
 # CMake -D flags emitted only when the corresponding override is set.
 CMAKE_FHETCH_DIR_FLAG       := $(if $(NIOBIUM_HAZE_FHETCH_DIR),-DNIOBIUM_HAZE_FHETCH_DIR="$(NIOBIUM_HAZE_FHETCH_DIR)")
+CMAKE_NBBF_FLAG             := $(if $(NBBF_DIR),-DHAZE_WITH_NBBF=ON -Dnbbf_DIR="$(NBBF_DIR)/lib/cmake/nbbf",-DHAZE_WITH_NBBF=OFF)
 
 # Path to a built niobium-compiler checkout (must contain
 # build/nbcc_fhetch_replay or dbuild/nbcc_fhetch_replay). Haze does NOT vendor
@@ -281,7 +288,7 @@ config: $(OPENFHE_BUILD_DEP) $(STOCK_OPENFHE_BUILD_DEP) ## Configure haze (uses 
 		-DOPENFHE_INSTALL_DIR="$(OPENFHE_INSTALL_DIR)" \
 		-DHAZE_BUILD_E2E_TESTS=$(HAZE_BUILD_E2E_TESTS) \
 		-DHAZE_TEST_OPENFHE_DIR="$(STOCK_OPENFHE_INSTALL_DIR)" \
-		$(CMAKE_FHETCH_DIR_FLAG)
+		$(CMAKE_FHETCH_DIR_FLAG) $(CMAKE_NBBF_FLAG)
 
 build: config ## Build haze (uses MODE)
 	cmake --build "$(BUILD_DIR)" -j $(NUM_CPUS) --config $(CMAKE_CONFIG)

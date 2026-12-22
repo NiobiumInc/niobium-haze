@@ -186,10 +186,11 @@ HAZE_API hazeError_t hazeSetOutputMetadata(const void *ptr,
 // recorder at the epoch's finalize and are dropped with it, or before it by hazeDropLabels. A
 // program with labels is written with both files, or its finalize fails: before recording
 // anything, hazeFlush and hazeWriteProgram return HAZE_ERROR_INVALID_VALUE for a label set that
-// cannot make one binding record (an object with a big polynomial named twice or left out, or a
-// labelled output freed or cleared), record nothing and drop every label, so the caller can label
-// again, or flush without labels. Should the recorder still refuse the labels (it warns why), the
-// program is written without the two files and the finalize returns HAZE_ERROR_INVALID_VALUE.
+// cannot make one binding record (an object with a big polynomial named twice or left out, an
+// input, key or constant with some big polynomials uploaded and others declared by hazeDeclareMrp,
+// or a labelled output freed or cleared), record nothing and drop every label, so the caller can
+// label again, or flush without labels. Should the recorder still refuse the labels (it warns why),
+// the program is written without the two files and the finalize returns HAZE_ERROR_INVALID_VALUE.
 //
 // NULL `ptr`/`label`, a label that is not valid for its call or a `big_poly` above 65534 returns
 // HAZE_ERROR_INVALID_VALUE, as hazeLabelOutput does for an output with no output metadata yet, with
@@ -197,6 +198,15 @@ HAZE_API hazeError_t hazeSetOutputMetadata(const void *ptr,
 // address with no input group, or that is not a pending output, returns hazeInputGroupName's or
 // hazeOutputGroupName's error. hazeSetOutputMetadata on a labelled output returns
 // HAZE_ERROR_INVALID_VALUE for metadata other than another group's under its label.
+//
+// Every finalize removes the upload files an earlier recording of the program left. A libhaze
+// built with the nbbf library then writes each labelled input, key and constant that was uploaded
+// with its words (not one declared by hazeDeclareMrp) as NBBF with a label index, next to the
+// binding record: <program>.inputs.nbbf, <program>.keys.nbbf and <program>.constants.nbbf, each
+// with its .nbli. Only the constants file belongs to a published program: a finalize that cannot
+// write it returns HAZE_ERROR_INTERNAL and leaves no upload file. The inputs and keys files are a
+// convenience for tests and local tooling, and nothing requires them: a finalize that cannot write
+// one succeeds without it.
 HAZE_API hazeError_t hazeLabelInput(const void *ptr, const char *label,
                                     uint32_t big_poly) HAZE_NOEXCEPT;
 HAZE_API hazeError_t hazeLabelOutput(const void *ptr, const char *label,
