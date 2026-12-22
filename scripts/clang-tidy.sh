@@ -55,6 +55,13 @@ fi
 parallel="${PARALLEL_JOBS:-${NIX_BUILD_CORES:-$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)}}"
 clang_tidy="${CLANG_TIDY:-clang-tidy}"
 
-find src replay_bridge test -name '*.cpp' -print0 \
+# nbbf_files/ compiles only in a build configured with HAZE_WITH_NBBF=ON, so it is
+# linted only when this build's database has it.
+dirs=(src replay_bridge test)
+if grep -q '/nbbf_files/' "$build_dir/compile_commands.json"; then
+    dirs+=(nbbf_files)
+fi
+
+find "${dirs[@]}" -name '*.cpp' -print0 \
     | xargs -0 -n4 -P"$parallel" "$clang_tidy" -p "$build_dir" \
         --warnings-as-errors='*' --quiet

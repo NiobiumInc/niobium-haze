@@ -59,9 +59,9 @@ void EpochState::ensure_recording_locked() {
     // failure branch latches this attempt's detail rather than leaving it
     // pending: a plain H2D write ignores this result and retries bring-up on
     // every call, which would otherwise re-append the same detail each time.
-    const std::size_t bringup_mark = g_error_detail.size();
+    ErrorDetailCapture bringup_detail;
     if (!backend().ensure_initialized()) {
-        latch_bringup_failure_locked(bringup_mark);
+        latch_bringup_failure_locked(bringup_detail);
         return;
     }
     // The root sits OUTSIDE the program dir (a sibling of it, not a child) so
@@ -69,7 +69,7 @@ void EpochState::ensure_recording_locked() {
     // named after that dir, so processes with distinct program dirs never share one:
     // a reset removes the whole root. The backend recorded the dir absolute.
     if (!input_spill().activate(InputSpillStore::root_for(backend().program_directory()))) {
-        latch_bringup_failure_locked(bringup_mark);
+        latch_bringup_failure_locked(bringup_detail);
         return;
     }
     // start_epoch() precedes start(); on any failure recording_ stays false so
@@ -82,18 +82,18 @@ void EpochState::ensure_recording_locked() {
             bringup_failure_.clear();
         } else {
             CompilerBackend::clear_captured();
-            latch_bringup_failure_locked(bringup_mark);
+            latch_bringup_failure_locked(bringup_detail);
         }
     } else {
-        latch_bringup_failure_locked(bringup_mark);
+        latch_bringup_failure_locked(bringup_detail);
     }
 }
 
-void EpochState::latch_bringup_failure_locked(std::size_t mark) noexcept {
-    if (g_error_detail.size() > mark) {
-        bringup_failure_.assign(g_error_detail, mark);
-        g_error_detail.resize(mark);
-    } else {
+void EpochState::latch_bringup_failure_locked(ErrorDetailCapture &attempt) noexcept {
+    try {
+        bringup_failure_ = attempt.take();
+    } catch (...) {
+        attempt.discard();
         bringup_failure_.clear();
     }
 }
@@ -626,8 +626,7 @@ std::expected<void, HazeInternalError> EpochState::finalize_locked(bool run_repl
 
     // State always resets after materialization so the next epoch starts clean
     // on success or failure.
-    auto materialized = materialize_epoch(
-        run_replay, {.labelled = !handed->labels.empty(), .described = !handed->metadata.empty()});
+    auto materialized = materialize_epoch(run_replay, *handed);
     if (materialized.has_value()) {
         // Success only: after a failed stop the vendor recorder may still be open, and
         // releasing here would roll the address counter back under a live trace. The
@@ -998,13 +997,26 @@ EpochState::resolve_labels_locked() const {
     if (const auto why = BindingLabelStore::incomplete(labels))
         return refuse(*why);
     handed.labels.reserve(labels.size());
+    // Whether each input object is declared: its words come whole from haze's uploads or whole
+    // from its owner (hazeDeclareMrp), since an upload holds an object or does not.
+    std::map<std::string, bool> object_declared;
     for (const auto &[name, l] : labels) {
         if (!l.output) {
             const auto value = input_values_.find(name);
             if (value == input_values_.end())
                 return refuse(l.label + " names input " + name + ", which this epoch never tagged");
+            const bool declared = input_spill().declared(name);
+            if (object_declared.emplace(l.label, declared).first->second != declared)
+                return refuse(l.label + " has big polynomials uploaded with their words and "
+                                        "others declared without");
             handed.labels.push_back(
                 {.label = l.label, .big_poly = l.big_poly, .value = value->second});
+            if (!declared) {
+                handed.uploads.push_back({.label = l.label,
+                                          .big_poly = l.big_poly,
+                                          .name = name,
+                                          .moduli = value->second.base()});
+            }
             continue;
         }
         auto value = output_value_locked(name);

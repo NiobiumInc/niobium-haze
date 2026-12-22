@@ -480,6 +480,7 @@ Make variables and / or environment:
 | `NIOBIUM_HAZE_FHETCH_DIR` | External `niobium-fhetch` source tree to use instead of `vendor/niobium-fhetch`.                            | unset (vendor submodule).                 |
 | `OPENFHE_INSTALL_DIR`     | Where OpenFHE is installed (libs + headers).                                                                | `<fhetch>/vendor/lib/openfhe`.            |
 | `EXTERNAL_OPENFHE`        | `1` skips the OpenFHE build chain (caller supplies it via `OPENFHE_INSTALL_DIR`).                           | `0`.                                      |
+| `NBBF_DIR`                | Prefix of an installed `nbbf` library (static, PIC). Set, it configures with `HAZE_WITH_NBBF=ON` and a finalize also writes the labelled inputs, keys and constants as NBBF upload files. | unset (`HAZE_WITH_NBBF=OFF`: no upload files). |
 | `JSON_INCLUDE_DIR`        | `nlohmann/json` single-include directory.                                                                   | unset (use niobium-fhetch's vendor copy). |
 | `NIOBIUM_COMPILER_ROOT`   | Path to a `niobium-compiler` checkout containing `build/nbcc_fhetch_replay` (release) or `dbuild/nbcc_fhetch_replay` (debug). Required for `test-transport`. | unset.                   |
 | `NIOBIUM_COMPILER_BUILD`  | Compiler build dir to use verbatim, skipping the `build`/`dbuild` search. Same knob name as `niobium-client/scripts/fhetch_server.sh`. | unset (search, preferring `MODE`'s flavour).   |

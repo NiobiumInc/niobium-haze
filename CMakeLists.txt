@@ -204,6 +204,7 @@ add_library(haze_objs OBJECT
   src/core/input_spill.cpp
   src/core/is_half_modulus.cpp
   src/core/materialize.cpp
+  src/core/upload_files.cpp
   src/core/mrp_polymap.cpp
   src/core/mrp_registry.cpp
   src/core/binding_labels.cpp
@@ -253,6 +254,48 @@ target_link_libraries(haze_objs PRIVATE Niobium::fhetch)
 add_subdirectory(replay_bridge)
 
 # ---------------------------------------------------------------------------
+# Upload files — the labelled inputs, keys and constants of a recorded program
+# written as NBBF with a label index (src/core/upload_files.hpp). Their names
+# and the removal of an earlier recording's are in haze_objs, for every build.
+# Writing them needs the nbbf library, which is optional and off by default:
+#   HAZE_WITH_NBBF=OFF (default)  recordings write no upload files
+#   HAZE_WITH_NBBF=ON             find_package(nbbf) is required
+#                                 (-Dnbbf_DIR=<prefix>/lib/cmake/nbbf)
+# There is no "use it if found": what a build writes must not depend on what
+# happens to be installed. nbbf must be a static library, since libhaze absorbs
+# it and exports only the haze C ABI. Its headers stay in nbbf_files/, the one
+# place that includes them, kept out of src/ and test/ so that a build without
+# nbbf has no source it cannot compile.
+# ---------------------------------------------------------------------------
+option(HAZE_WITH_NBBF "Write a recording's upload files with the nbbf library (required when ON)." OFF)
+if(HAZE_WITH_NBBF)
+  find_package(nbbf 1.0 REQUIRED)
+  get_target_property(_haze_nbbf_type nbbf::nbbf TYPE)
+  if(NOT _haze_nbbf_type STREQUAL "STATIC_LIBRARY")
+    message(FATAL_ERROR
+      "HAZE_WITH_NBBF=ON needs a static nbbf (nbbf::nbbf at ${nbbf_DIR} is a "
+      "${_haze_nbbf_type}): libhaze absorbs it and exports only the haze C ABI.")
+  endif()
+  message(STATUS "haze: upload files are written with nbbf (${nbbf_DIR})")
+  add_library(haze_upload_files OBJECT nbbf_files/src/upload_files.cpp)
+  target_link_libraries(haze_upload_files PRIVATE nbbf::nbbf)
+else()
+  message(STATUS "haze: HAZE_WITH_NBBF is off; recordings write no upload files")
+  add_library(haze_upload_files OBJECT src/core/upload_files_none.cpp)
+endif()
+target_include_directories(haze_upload_files PRIVATE
+  ${CMAKE_CURRENT_SOURCE_DIR}/src
+  ${CMAKE_CURRENT_SOURCE_DIR}/include
+)
+target_link_libraries(haze_upload_files PRIVATE Niobium::fhetch)
+target_compile_definitions(haze_upload_files PRIVATE HAZE_BUILDING_LIBRARY)
+set_target_properties(haze_upload_files PROPERTIES
+  CXX_VISIBILITY_PRESET hidden
+  VISIBILITY_INLINES_HIDDEN ON
+  POSITION_INDEPENDENT_CODE ON
+)
+
+# ---------------------------------------------------------------------------
 # libhaze — the single shipped artifact: a DYNAMIC shared object that
 # statically absorbs libnbfhetch + the bridge + OpenFHE's *_static.a and
 # exports ONLY the haze* C ABI. FIDESlib links this .so dynamically and calls
@@ -263,7 +306,12 @@ add_subdirectory(replay_bridge)
 add_library(haze SHARED
   $<TARGET_OBJECTS:haze_objs>
   $<TARGET_OBJECTS:haze_replay_bridge>
+  $<TARGET_OBJECTS:haze_upload_files>
 )
+if(HAZE_WITH_NBBF)
+  # Absorbed like fhetch and OpenFHE: PRIVATE, so no consumer of libhaze sees nbbf.
+  target_link_libraries(haze PRIVATE nbbf::nbbf)
+endif()
 
 set_target_properties(haze PROPERTIES OUTPUT_NAME haze)
 
@@ -519,6 +567,7 @@ add_executable(haze_tests
   test/test_declare_mrp.cpp
   test/test_output_metadata.cpp
   test/test_binding_labels.cpp
+  test/test_upload_file_removal.cpp
   test/test_mrp_registry.cpp
   test/test_binding_label_store.cpp
   test/test_sequential_sessions.cpp
@@ -540,6 +589,7 @@ add_executable(haze_tests
   # libhaze.so, whose version script hides the internal symbols these tests use.
   $<TARGET_OBJECTS:haze_objs>
   $<TARGET_OBJECTS:haze_replay_bridge>
+  $<TARGET_OBJECTS:haze_upload_files>
 )
 
 target_include_directories(haze_tests PRIVATE
@@ -572,6 +622,11 @@ target_link_libraries(haze_tests PRIVATE
   Threads::Threads
   Catch2::Catch2WithMain
 )
+if(HAZE_WITH_NBBF)
+  # The upload files are read back with nbbf, so their test builds only with it.
+  target_sources(haze_tests PRIVATE nbbf_files/test/test_upload_files.cpp)
+  target_link_libraries(haze_tests PRIVATE nbbf::nbbf)
+endif()
 # Absorb the same fhetch+OpenFHE stack as libhaze (via options, to pin the
 # --whole-archive ordering). haze_tests is an executable, so it gets no version
 # script (it needs the internal haze:: symbols) and -undefined error by default.

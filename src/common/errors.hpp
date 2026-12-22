@@ -46,25 +46,47 @@ inline void append_error_detail(std::string_view detail) noexcept {
     g_error_detail += detail;
 }
 
+// Marks g_error_detail where it stands, so that what a call then adds to it can be taken back
+// out: by a caller that keeps the detail to report later, or that reports it as a warning
+// because the failure it describes fails nothing.
+class ErrorDetailCapture {
+  public:
+    ErrorDetailCapture() noexcept : mark_(g_error_detail.size()) {}
+
+    // What g_error_detail gained since the mark, removed from it ("" for nothing). An inner
+    // set_error may have drained the slot below the mark; then nothing is taken.
+    [[nodiscard]] std::string take() const {
+        if (g_error_detail.size() <= mark_)
+            return {};
+        std::string gained = g_error_detail.substr(mark_);
+        g_error_detail.resize(mark_);
+        return gained;
+    }
+
+    // take(), keeping nothing; resize() on a slot drained below the mark would pad it with NULs.
+    void discard() const noexcept {
+        if (g_error_detail.size() > mark_)
+            g_error_detail.resize(mark_);
+    }
+
+  private:
+    std::size_t mark_;
+};
+
 // Discards whatever g_error_detail gains during its lifetime. Wrap a call whose
 // failure the caller ignores: shared helpers (InputSpillStore::erase,
 // CompilerBackend::clear_captured, ...) record their failures for fatal
 // callers, so only the ignoring call site knows to drop the detail.
 class DiscardErrorDetail {
   public:
-    DiscardErrorDetail() noexcept : mark_(g_error_detail.size()) {}
-    ~DiscardErrorDetail() noexcept {
-        // An inner set_error may have drained the slot below mark_, and
-        // resize() would then pad it with NULs.
-        if (g_error_detail.size() > mark_)
-            g_error_detail.resize(mark_);
-    }
+    DiscardErrorDetail() noexcept = default;
+    ~DiscardErrorDetail() noexcept { capture_.discard(); }
 
     DiscardErrorDetail(const DiscardErrorDetail &) = delete;
     DiscardErrorDetail &operator=(const DiscardErrorDetail &) = delete;
 
   private:
-    std::size_t mark_;
+    ErrorDetailCapture capture_;
 };
 
 // Commits a new hazeError_t; every failing hazeXxx() call returns through here,
@@ -103,7 +125,8 @@ enum class HazeInternalError : std::uint8_t {
     SourceUnavailable,          // compute / D2D source has no shadow data and no poly_map_ binding
     OutputNotFlushed,           // D2H of an address with no materialized bytes: tag + flush first
     SpillIoFailed,              // input spill store I/O or misuse (write/read/create_directories)
-    SpillRecordMissing          // spill record not found for a tagged input name
+    SpillRecordMissing,         // spill record not found for a tagged input name
+    UploadFileFailed            // an upload file (core/upload_files.hpp) could not be written
 };
 
 // Map an internal error to the public hazeError_t; adding a variant requires

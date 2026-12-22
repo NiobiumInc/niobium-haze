@@ -171,7 +171,7 @@ TEST_CASE("input spill: erase is a hard error for an address never put", "[unit]
     fs::remove_all(dir, ec);
 }
 
-TEST_CASE("input spill: bind_name / take_named reads addrs in order without erasing bytes",
+TEST_CASE("input spill: bind_name / read_named reads addrs in order and leaves them in place",
           "[unit]") {
     const fs::path dir{"input_spill_scratch_named"};
     std::error_code ec;
@@ -191,27 +191,33 @@ TEST_CASE("input spill: bind_name / take_named reads addrs in order without eras
     auto bound = store.bind_name("group", {a0, a1});
     REQUIRE(bound.has_value());
 
-    auto taken = store.take_named("group");
-    REQUIRE(taken.has_value());
-    REQUIRE(taken->residues.size() == 2);
-    REQUIRE(taken->residues[0] == r0);
-    REQUIRE(taken->residues[1] == r1);
+    REQUIRE(store.named_format("group") == std::optional{kEvaluation});
+    auto read = store.read_named("group");
+    REQUIRE(read.has_value());
+    REQUIRE(read->residues.size() == 2);
+    REQUIRE(read->residues[0] == r0);
+    REQUIRE(read->residues[1] == r1);
+    REQUIRE(read->format == kEvaluation);
 
-    // The name binding is consumed, but the addrs' bytes are not: take_named again
-    // fails on the name, while the addrs are still there to read directly.
-    auto second_take = store.take_named("group");
-    REQUIRE(!second_take.has_value());
-    REQUIRE(second_take.error() == haze::HazeInternalError::SpillRecordMissing);
+    // Reading consumes nothing: a second read returns the same residues, the snapshot files
+    // are still there, and so are the addrs' own bytes.
+    auto second_read = store.read_named("group");
+    REQUIRE(second_read.has_value());
+    REQUIRE(second_read->residues == read->residues);
+    REQUIRE(second_read->format == read->format);
+    REQUIRE(fs::exists(dir / "name_group_0.spill"));
+    REQUIRE(fs::exists(dir / "name_group_1.spill"));
     REQUIRE(store.has(a0));
     REQUIRE(store.has(a1));
     std::vector<uint64_t> reread(ring_dim, 0);
     REQUIRE(store.read(a0, std::as_writable_bytes(std::span{reread})).has_value());
     REQUIRE(reread == r0);
 
-    // An unbound name is SpillRecordMissing too.
-    auto unknown_name = store.take_named("no-such-group");
+    // An unbound name is SpillRecordMissing, and has no form.
+    auto unknown_name = store.read_named("no-such-group");
     REQUIRE(!unknown_name.has_value());
     REQUIRE(unknown_name.error() == haze::HazeInternalError::SpillRecordMissing);
+    REQUIRE_FALSE(store.named_format("no-such-group").has_value());
 
     // bind_name snapshots immediately: a later overwrite/erase of the addr cannot
     // perturb what an already-bound name reads back.
@@ -221,10 +227,10 @@ TEST_CASE("input spill: bind_name / take_named reads addrs in order without eras
     REQUIRE(store.put(a1, std::vector<uint64_t>(r1), kEvaluation)
                 .has_value());            // overwrite after snapshot
     REQUIRE(store.erase(a1).has_value()); // and even free it
-    auto taken2 = store.take_named("group2");
-    REQUIRE(taken2.has_value());
-    REQUIRE(taken2->residues.size() == 1);
-    REQUIRE(taken2->residues[0] == r0); // the snapshot at bind_name time, not the later overwrite
+    auto read2 = store.read_named("group2");
+    REQUIRE(read2.has_value());
+    REQUIRE(read2->residues.size() == 1);
+    REQUIRE(read2->residues[0] == r0); // the snapshot at bind_name time, not the later overwrite
 
     // bind_name on an addr with no record fails immediately (nothing to snapshot).
     auto dangling = store.bind_name("dangling", {a0, a1});
@@ -259,9 +265,11 @@ TEST_CASE("input spill: a record keeps its form, and a snapshot the form at bind
     REQUIRE(store.put(a1, pattern(3, ring_dim), kEvaluation).has_value());
     REQUIRE(store.format(a0) == std::optional{kEvaluation});
 
-    auto taken = store.take_named("g");
-    REQUIRE(taken.has_value());
-    REQUIRE(taken->format == kCoefficient);
+    // The snapshot's form, read with or without its residues.
+    REQUIRE(store.named_format("g") == std::optional{kCoefficient});
+    auto read = store.read_named("g");
+    REQUIRE(read.has_value());
+    REQUIRE(read->format == kCoefficient);
 
     REQUIRE(store.erase(a0).has_value());
     REQUIRE_FALSE(store.format(a0).has_value());
@@ -288,10 +296,10 @@ TEST_CASE("input spill: snapshots are immune to a later put's rename", "[unit]")
     const std::vector<uint64_t> updated = pattern(1, ring_dim);
     REQUIRE(store.put(a, std::vector<uint64_t>(updated), kEvaluation).has_value());
 
-    auto taken = store.take_named("snap");
-    REQUIRE(taken.has_value());
-    REQUIRE(taken->residues.size() == 1);
-    REQUIRE(taken->residues[0] == original);
+    auto read = store.read_named("snap");
+    REQUIRE(read.has_value());
+    REQUIRE(read->residues.size() == 1);
+    REQUIRE(read->residues[0] == original);
 
     std::vector<uint64_t> readback(ring_dim, 0);
     REQUIRE(store.read(a, std::as_writable_bytes(std::span{readback})).has_value());
@@ -369,9 +377,12 @@ TEST_CASE("input spill: clear_names drops manifests only; clear tears everything
     // clear_names() drops the manifest, not the bytes: the addrs are still there.
     REQUIRE(store.has(a));
     REQUIRE(store.has(b));
-    auto after_clear_names = store.take_named("g");
+    auto after_clear_names = store.read_named("g");
     REQUIRE(!after_clear_names.has_value());
     REQUIRE(after_clear_names.error() == haze::HazeInternalError::SpillRecordMissing);
+    REQUIRE_FALSE(store.named_format("g").has_value());
+    REQUIRE_FALSE(fs::exists(dir / "name_g_0.spill"));
+    REQUIRE_FALSE(fs::exists(dir / "name_g_1.spill"));
 
     store.clear();
     REQUIRE(!fs::exists(dir));
@@ -391,50 +402,7 @@ TEST_CASE("input spill: clear_names drops manifests only; clear tears everything
     fs::remove_all(dir, ec);
 }
 
-TEST_CASE("input spill: take_named terminalizes when snapshot deletion fails", "[unit]") {
-    const fs::path dir{"input_spill_scratch_terminal"};
-    std::error_code ec;
-    fs::remove_all(dir, ec);
-
-    haze::InputSpillStore store;
-    REQUIRE(store.activate(dir).has_value());
-
-    constexpr std::size_t ring_dim = 8;
-    const DevAddr a0 = addr(0);
-    const DevAddr a1 = addr(1);
-    REQUIRE(store.put(a0, pattern(0, ring_dim), kEvaluation).has_value());
-    REQUIRE(store.put(a1, pattern(1, ring_dim), kEvaluation).has_value());
-    REQUIRE(store.bind_name("g", {a0, a1}).has_value());
-
-    // Block deletion, not reading, of the name-scoped snapshots: owner_read | owner_exec
-    // permits open()/read() but not unlink(), which needs write on the containing dir.
-    // No REQUIRE runs between the chmod and its restore, so a failed assertion can never
-    // leave the directory unwritable for this case's own cleanup or a later case.
-    const fs::perms original = fs::status(dir).permissions();
-    // error_code overloads throughout: a throw here (instead of a returned error) would
-    // skip the restore below and strand the directory at 0500 for later cases.
-    std::error_code restrict_ec;
-    fs::permissions(dir, fs::perms::owner_read | fs::perms::owner_exec, fs::perm_options::replace,
-                    restrict_ec);
-    auto first_take = store.take_named("g");
-    std::error_code restore_ec;
-    fs::permissions(dir, original, fs::perm_options::replace, restore_ec);
-    REQUIRE_FALSE(restrict_ec);
-    REQUIRE_FALSE(restore_ec);
-    REQUIRE(!first_take.has_value());
-    REQUIRE(first_take.error() == haze::HazeInternalError::SpillIoFailed);
-
-    // The record is retired even though its data could not be withdrawn cleanly: a
-    // retry sees an honest SpillRecordMissing, never a half-deleted record read back
-    // as if it were still intact.
-    auto second_take = store.take_named("g");
-    REQUIRE(!second_take.has_value());
-    REQUIRE(second_take.error() == haze::HazeInternalError::SpillRecordMissing);
-
-    fs::remove_all(dir, ec);
-}
-
-TEST_CASE("input spill: bind_name and take_named reject a path-separator name", "[unit]") {
+TEST_CASE("input spill: bind_name and read_named reject a path-separator name", "[unit]") {
     const fs::path dir{"input_spill_scratch_name_validation"};
     std::error_code ec;
     fs::remove_all(dir, ec);
@@ -450,9 +418,9 @@ TEST_CASE("input spill: bind_name and take_named reject a path-separator name", 
     REQUIRE(bad_bind.error() == haze::HazeInternalError::SpillIoFailed);
     REQUIRE_FALSE(fs::exists(dir / "nested"));
 
-    auto bad_take = store.take_named("nested/name");
-    REQUIRE(!bad_take.has_value());
-    REQUIRE(bad_take.error() == haze::HazeInternalError::SpillIoFailed);
+    auto bad_read = store.read_named("nested/name");
+    REQUIRE(!bad_read.has_value());
+    REQUIRE(bad_read.error() == haze::HazeInternalError::SpillIoFailed);
 
     fs::remove_all(dir, ec);
 }
@@ -482,14 +450,14 @@ TEST_CASE("input spill: bind_name re-registration with fewer addrs drops the tra
     REQUIRE(fs::exists(dir / "name_g_0.spill"));
     REQUIRE_FALSE(fs::exists(dir / "name_g_1.spill"));
 
-    auto taken = store.take_named("g");
-    REQUIRE(taken.has_value());
-    REQUIRE(taken->residues.size() == 1);
+    auto read = store.read_named("g");
+    REQUIRE(read.has_value());
+    REQUIRE(read->residues.size() == 1);
 
     fs::remove_all(dir, ec);
 }
 
-TEST_CASE("input spill: take_named rejects a corrupted record file", "[unit]") {
+TEST_CASE("input spill: read_named rejects a corrupted record file", "[unit]") {
     const fs::path dir{"input_spill_scratch_corrupt"};
     std::error_code ec;
     fs::remove_all(dir, ec);
@@ -502,7 +470,7 @@ TEST_CASE("input spill: take_named rejects a corrupted record file", "[unit]") {
     REQUIRE(store.put(a, pattern(0, ring_dim), kEvaluation).has_value());
     REQUIRE(store.bind_name("corrupt", {a}).has_value());
 
-    // take_named reads the name-scoped snapshot bind_name wrote, not the addr-scoped
+    // read_named reads the name-scoped snapshot bind_name wrote, not the addr-scoped
     // file (already snapshotted and independent of it), so corrupt that one.
     {
         std::fstream f(dir / "name_corrupt_0.spill",
@@ -513,15 +481,15 @@ TEST_CASE("input spill: take_named rejects a corrupted record file", "[unit]") {
         f.write(garbage, sizeof(garbage));
     }
 
-    auto first_take = store.take_named("corrupt");
-    REQUIRE(!first_take.has_value());
-    REQUIRE(first_take.error() == haze::HazeInternalError::SpillIoFailed);
+    auto first_read = store.read_named("corrupt");
+    REQUIRE(!first_read.has_value());
+    REQUIRE(first_read.error() == haze::HazeInternalError::SpillIoFailed);
 
     // The name binding is retained on failure: a second attempt fails the same way
     // rather than reporting the name as missing.
-    auto second_take = store.take_named("corrupt");
-    REQUIRE(!second_take.has_value());
-    REQUIRE(second_take.error() == haze::HazeInternalError::SpillIoFailed);
+    auto second_read = store.read_named("corrupt");
+    REQUIRE(!second_read.has_value());
+    REQUIRE(second_read.error() == haze::HazeInternalError::SpillIoFailed);
 
     fs::remove_all(dir, ec);
 }

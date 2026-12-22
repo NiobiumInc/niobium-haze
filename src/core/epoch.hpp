@@ -17,6 +17,7 @@
 #include "common/thread_safety.hpp"
 #include "core/input_spill.hpp"
 #include "core/mrp_registry.hpp"
+#include "core/upload_files.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -237,11 +238,16 @@ class EpochState {
     struct HandedLabels {
         std::vector<HandedLabel> labels;
         std::map<std::string, hazeOutputMetadata> metadata; // by output label
+        // The labelled inputs, keys and constants that hold their words, for the upload files
+        // (core/upload_files.hpp). One recorded without them (hazeDeclareMrp) is its owner's to
+        // supply, and is not here.
+        std::vector<UploadPoly> uploads;
     };
     // binding_labels() as the recorder takes them: each label's value, and each output label's
     // metadata. InvalidArgument, with the reason recorded, for a set the recorder could not write
-    // whole, or with a label of an output that is no longer pending: that output is no output of
-    // the program.
+    // whole, with a label of an output that is no longer pending (that output is no output of
+    // the program), or with an input, key or constant that has some big polynomials uploaded
+    // and others declared without their words.
     std::expected<HandedLabels, HazeInternalError> resolve_labels_locked() const
         HAZE_REQUIRES(mutex_);
     // Hands `handed` to fhetch (tag_label, tag_output_metadata), each prime at the root haze
@@ -274,22 +280,20 @@ class EpochState {
     // populate shadows); defined in core/materialize.cpp to keep OpenFHE /
     // replay-bridge includes out of epoch.cpp. Never clears state — the
     // caller does that after it returns.
-    // `labelled`: labels were handed to the recorder, so its stop() must have written the binding
-    // record, and the output metadata when `described` (InvalidArgument otherwise).
-    struct BindingFilesExpected {
-        bool labelled = false;
-        bool described = false;
-    };
+    // `handed`: the labels handed to the recorder. The upload files (core/upload_files.hpp) an
+    // earlier recording of this program left are removed first. With any label, the recorder's
+    // stop() must have written the binding record, and the output metadata when an output is
+    // described (InvalidArgument otherwise), and `handed.uploads` are then written.
     std::expected<void, HazeInternalError> materialize_epoch(bool run_replay,
-                                                             BindingFilesExpected expected)
+                                                             const HandedLabels &handed)
         HAZE_REQUIRES(mutex_);
 
     void clear_state_locked() noexcept HAZE_REQUIRES(mutex_);
 
-    // Replaces bringup_failure_ with what g_error_detail gained past `mark`
-    // (the failed bring-up attempt's own detail) and truncates the slot back
-    // to `mark`, so repeated failed bring-ups cannot grow it.
-    void latch_bringup_failure_locked(std::size_t mark) noexcept HAZE_REQUIRES(mutex_);
+    // Replaces bringup_failure_ with what g_error_detail gained during `attempt`
+    // (the failed bring-up attempt's own detail) and takes it back out of the
+    // slot, so repeated failed bring-ups cannot grow it.
+    void latch_bringup_failure_locked(ErrorDetailCapture &attempt) noexcept HAZE_REQUIRES(mutex_);
 
     // Release the vendor input/probe registries. Callable only when the vendor
     // recorder is closed, or when the whole vendor compiler is about to be

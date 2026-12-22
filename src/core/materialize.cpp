@@ -16,6 +16,7 @@
 #include "core/backend.hpp"
 #include "core/epoch.hpp"
 #include "core/polynomial_io.hpp"
+#include "core/upload_files.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -32,10 +33,17 @@ namespace haze {
 
 namespace fhetch = niobium::fhetch;
 
-std::expected<void, HazeInternalError>
-EpochState::materialize_epoch(bool run_replay, BindingFilesExpected expected) {
+std::expected<void, HazeInternalError> EpochState::materialize_epoch(bool run_replay,
+                                                                     const HandedLabels &handed) {
     // Never clears epoch state on any return path — finalize_locked is the sole
     // clearer, once, after this returns.
+    // Step 0: the upload files an earlier recording of this program left name other values, so
+    // they go before anything of this one is written, whatever this finalize then does. A
+    // failure here is returned only once the recorder is stopped (below): the caller clears the
+    // epoch either way, and an open recorder would take the next epoch's nodes into this trace.
+    const auto stem = CompilerBackend::program_stem();
+    const std::expected<void, HazeInternalError> removed =
+        stem ? remove_upload_files(*stem) : std::expected<void, HazeInternalError>{};
     // Step 1: write the trace; the replay-bridge post-recording hook runs
     // inside the vendor stop(), so drain its failure flag right after.
     if (!CompilerBackend::stop_recording()) {
@@ -49,14 +57,21 @@ EpochState::materialize_epoch(bool run_replay, BindingFilesExpected expected) {
             "post_recording_hook reported per-input/output failures (see prior log entries)");
         return std::unexpected(HazeInternalError::BridgeHookFailed);
     }
+    if (!stem)
+        return std::unexpected(HazeInternalError::BackendReplayFailed);
+    if (!removed)
+        return removed;
     // haze checks the labels before handing them over, so the recorder refuses only what haze
     // cannot see (it warns why); the program is written, but without what the labels promised.
-    if (expected.labelled && !CompilerBackend::wrote_binding_files(expected.described)) {
+    if (!handed.labels.empty() &&
+        !CompilerBackend::wrote_binding_files(*stem, !handed.metadata.empty())) {
         record_internal_error(HazeInternalError::InvalidArgument,
                               "materialize_epoch: the recorder wrote no binding record for the "
                               "labels (see its warning); the program takes no uploads");
         return std::unexpected(HazeInternalError::InvalidArgument);
     }
+    if (auto written = write_upload_files(*stem, handed.uploads); !written)
+        return written;
 
     // hazeWriteProgram() stops here: the program dir is complete and there
     // is no in-process result to read back.

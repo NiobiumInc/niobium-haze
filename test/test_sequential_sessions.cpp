@@ -29,7 +29,6 @@
 #include "core/input_spill.hpp"
 #include "integration_helpers.hpp"
 
-#include <array>
 #include <catch2/catch_message.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <cstddef>
@@ -53,8 +52,6 @@ constexpr unsigned kChainPrimeBits = 40;
 constexpr unsigned kSpecialPrimeBits = 60;
 constexpr int kSessionCount = 50;
 constexpr int kFailedSession = kSessionCount / 2;
-// hazeInputGroupName: 64 bytes always holds a name plus its terminator.
-constexpr std::size_t kGroupNameBytes = 64;
 
 // The `count` largest primes q < 2^bits with q = 1 mod 2N, descending.
 std::vector<uint64_t> ntt_primes_below(uint64_t ring_dim, unsigned bits, std::size_t count) {
@@ -184,12 +181,11 @@ void run_sessions(uint64_t ring_dim) {
 
         const auto seed = static_cast<uint64_t>(session) * 0x1000U;
         if (session == kFailedSession) {
-            // Retire x's spill binding behind the hook's back, so this flush fails
-            // in the post-recording hook exactly as a lost spill file would.
+            // Retire the epoch's spill snapshots behind the hook's back (clear_names()
+            // drops every name's, not only x's), so this flush fails in the
+            // post-recording hook exactly as a lost spill file would.
             const Epoch failed = record_epoch(shape, seed);
-            std::array<char, kGroupNameBytes> name{};
-            REQUIRE(hazeInputGroupName(failed.x_dev[0], name.data(), name.size()) == HAZE_SUCCESS);
-            REQUIRE(haze::input_spill().take_named(name.data()).has_value());
+            haze::input_spill().clear_names();
             REQUIRE(hazeFlush() == HAZE_ERROR_INTERNAL);
             free_epoch(failed);
         }

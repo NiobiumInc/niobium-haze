@@ -19,21 +19,21 @@
 // its epoch, and hazeDropLabels drops every one before it.
 
 #include "integration_helpers.hpp"
-#include "math/math-hal.h"
-#include "math/nbtheory.h"
+#include "labelled_program.hpp"
 
 #include <algorithm>
 #include <array>
 #include <catch2/catch_message.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
+#include <catch2/matchers/catch_matchers.hpp>
+#include <catch2/matchers/catch_matchers_string.hpp>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <haze/haze.h>
 #include <haze/haze_types.h>
-#include <haze/replay_bridge.h>
 #include <ios>
 #include <iterator>
 #include <niobium/binding_record.h>
@@ -47,51 +47,17 @@ namespace fs = std::filesystem;
 namespace binding = niobium::binding;
 
 using haze::test::input_group_name;
+using haze::test::labelled::configure;
+using haze::test::labelled::minimal_root;
+using haze::test::labelled::other_root;
+using haze::test::labelled::residues;
+using haze::test::labelled::written;
 using haze::test::mrp2::kBase;
 using haze::test::mrp2::kBytes;
 using haze::test::mrp2::kRingDim;
 
 constexpr hazeOutputMetadata kMetadata = {
     .scaling_factor = 1099511627776.0, .noise_scale_deg = 2, .slots = 8};
-
-uint64_t minimal_root(uint64_t q) {
-    return lbcrypto::RootOfUnity<NativeInteger>(2 * kRingDim, NativeInteger(q)).ConvertToInt();
-}
-
-uint64_t mul_mod(uint64_t a, uint64_t b, uint64_t q) {
-    return static_cast<uint64_t>(static_cast<__uint128_t>(a) * b % q);
-}
-
-// Another primitive root than the minimal one: its cube, an odd power.
-uint64_t other_root(uint64_t q) {
-    const uint64_t r = minimal_root(q);
-    return mul_mod(mul_mod(r, r, q), r, q);
-}
-
-// Resets and configures `name` over kBase, with `roots` as the caller's NTT roots when given.
-fs::path configure(const std::string &name, const std::vector<uint64_t> *roots = nullptr) {
-    REQUIRE(hazeDeviceReset() == HAZE_SUCCESS);
-    const fs::path dir{name};
-    fs::remove_all(dir);
-    const hazeFheParams fhe = {.ring_dim = kRingDim,
-                               .moduli = kBase.data(),
-                               .moduli_count = kBase.size(),
-                               .twiddle_generators = roots == nullptr ? nullptr : roots->data(),
-                               .twiddle_count = roots == nullptr ? 0 : roots->size()};
-    const hazeReplayConfig replay = {
-        .target = "FUNC_SIM", .program_name = name.c_str(), .reduced_noise = 1};
-    REQUIRE(hazeConfigureDevice(&fhe, &replay) == HAZE_SUCCESS);
-    REQUIRE(hazeReplayBridgeInitCryptoContext(kRingDim, kBase[0]) == HAZE_SUCCESS);
-    return dir;
-}
-
-std::vector<std::vector<uint64_t>> residues(uint64_t seed) {
-    std::vector<std::vector<uint64_t>> out;
-    out.reserve(kBase.size());
-    for (const uint64_t q : kBase)
-        out.push_back(haze::test::make_residue(q, seed, kRingDim));
-    return out;
-}
 
 // A ciphertext x = (c0, c1) and a one-digit key (b0, a0) uploaded, y = (c0 + c1, c1 * a0)
 // computed and tagged, each component of y described with kMetadata.
@@ -139,14 +105,6 @@ void label_outputs(const Program &p) {
 void free_program(const Program &p) {
     for (const auto *ptrs : {&p.c0, &p.c1, &p.b0, &p.a0, &p.y0, &p.y1})
         haze::test::free_all_residues(*ptrs);
-}
-
-// The program's file with `extension`, or an empty path if it wrote none.
-fs::path written(const fs::path &dir, const std::string &extension) {
-    const auto entries = fs::directory_iterator(dir);
-    const auto it = std::ranges::find_if(
-        entries, [&](const fs::directory_entry &e) { return e.path().extension() == extension; });
-    return it == fs::directory_iterator() ? fs::path() : it->path();
 }
 
 std::string text_of(const fs::path &p) {
@@ -543,31 +501,48 @@ TEST_CASE("binding labels: a label set that cannot make one record fails the fin
     const fs::path dir = configure("haze_labels_not_whole");
     Program p = record_program();
     label_inputs(p);
+    std::vector<void *> declared;
+    std::string reason; // what the refusal says
 
     SECTION("a big polynomial of an object left out") {
         REQUIRE(hazeLabelOutput(p.y0[0], "output:y", 0) == HAZE_SUCCESS);
         REQUIRE(hazeLabelOutput(p.y1[0], "output:y", 2) == HAZE_SUCCESS);
+        reason = "output:y has no big polynomial 1";
     }
     SECTION("a big polynomial named twice") {
         REQUIRE(hazeLabelOutput(p.y0[0], "output:y", 0) == HAZE_SUCCESS);
         REQUIRE(hazeLabelOutput(p.y1[0], "output:y", 0) == HAZE_SUCCESS);
+        reason = "output:y names big polynomial 0 twice";
     }
     SECTION("an input's big polynomial named twice") {
         REQUIRE(hazeLabelInput(p.c1[0], "input:x", 0) == HAZE_SUCCESS);
         label_outputs(p);
+        reason = "input:x names big polynomial 0 twice";
     }
     SECTION("one big polynomial of a labelled output freed before the finalize") {
         // y0 is still an output; y1 is none, so output:y has no big polynomial 1.
         label_outputs(p);
         REQUIRE(hazeFreeMrp(p.y1.data(), p.y1.size()) == HAZE_SUCCESS);
         p.y1.clear();
+        reason = "freed or cleared before the finalize";
+    }
+    SECTION("an object with big polynomials uploaded and another declared without its words") {
+        // input:x has its c0 and c1 from haze's uploads; no owner can supply a third alone.
+        declared = haze::test::allocate_dst_residues(kBase.size(), kBytes);
+        REQUIRE(hazeDeclareMrp(declared.data(), kBytes, kBase.data(), kBase.size()) ==
+                HAZE_SUCCESS);
+        REQUIRE(hazeLabelInput(declared[0], "input:x", 2) == HAZE_SUCCESS);
+        label_outputs(p);
+        reason = "input:x has big polynomials uploaded with their words and others declared";
     }
     // Nothing recorded, every label dropped: the next finalize writes the program without them.
     REQUIRE(hazeWriteProgram() == HAZE_ERROR_INVALID_VALUE);
+    REQUIRE_THAT(hazeGetLastErrorMessage(), Catch::Matchers::ContainsSubstring(reason));
     REQUIRE_FALSE(fs::exists(dir / "fhetch_replay.json"));
     REQUIRE(hazeWriteProgram() == HAZE_SUCCESS);
     require_no_binding_files(dir);
 
+    haze::test::free_all_residues(declared);
     free_program(p);
     REQUIRE(hazeDeviceReset() == HAZE_SUCCESS);
     fs::remove_all(dir);

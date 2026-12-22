@@ -117,6 +117,7 @@
               ./src
               ./test
               ./replay_bridge
+              ./nbbf_files
               # Symbol-isolation version script, referenced at libhaze link time.
               ./linker
               # hazeConfig.cmake.in, configured into the installed package.
@@ -328,6 +329,7 @@
               ./src
               ./test
               ./replay_bridge
+              ./nbbf_files
             ];
           };
 

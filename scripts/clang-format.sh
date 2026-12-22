@@ -40,11 +40,11 @@ else
 fi
 
 if [[ $mode == check ]]; then
-    find src include replay_bridge test \
+    find src include replay_bridge nbbf_files test \
         \( -name '*.cpp' -o -name '*.hpp' -o -name '*.h' -o -name '*.c' \) \
         -print0 | xargs -0 clang-format --dry-run -Werror
 else
-    find src include replay_bridge test \
+    find src include replay_bridge nbbf_files test \
         \( -name '*.cpp' -o -name '*.hpp' -o -name '*.h' -o -name '*.c' \) \
         -print0 | xargs -0 clang-format -i
 fi

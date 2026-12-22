@@ -525,10 +525,11 @@ TEST_CASE("a missing spill record fails the flush", "[integration]") {
     for (void *out : dst)
         REQUIRE(hazeTagOutput(out) == HAZE_SUCCESS);
 
-    // Consume the group's own name binding directly (bytes untouched) so the hook's
-    // take_named() finds nothing and fails the flush rather than falling back to
-    // the trace's own values.
-    REQUIRE(haze::input_spill().take_named("haze_mrp_in_0").has_value());
+    // Drop the group's name binding directly (clear_names() drops every name's, and
+    // this is the epoch's only one; bytes untouched) so the hook's read_named() finds
+    // nothing and fails the flush rather than falling back to the trace's own values.
+    REQUIRE(haze::input_spill().read_named("haze_mrp_in_0").has_value());
+    haze::input_spill().clear_names();
     REQUIRE(hazeWriteProgram() != HAZE_SUCCESS);
 
     // A second attempt must not crash: finalize_locked already cleared
@@ -866,10 +867,12 @@ TEST_CASE("fhetch input registry survives a failed flush; hazeDeviceReset still 
     for (void *out : dst)
         REQUIRE(hazeTagOutput(out) == HAZE_SUCCESS);
 
-    // Consume the group's own name binding (test_input_entries.cpp's "a missing
-    // spill record fails the flush" construction) so the hook's take_named()
-    // finds nothing and fails the flush.
-    REQUIRE(haze::input_spill().take_named("haze_mrp_in_0").has_value());
+    // Drop the group's name binding (clear_names() drops every name's, and this is
+    // the epoch's only one: the "a missing spill record fails the flush"
+    // construction above) so the hook's read_named() finds nothing and fails the
+    // flush.
+    REQUIRE(haze::input_spill().read_named("haze_mrp_in_0").has_value());
+    haze::input_spill().clear_names();
     REQUIRE(niobium::fhetch::get_input_ring_dimension() == kRingDim);
     REQUIRE(hazeWriteProgram() != HAZE_SUCCESS);
 

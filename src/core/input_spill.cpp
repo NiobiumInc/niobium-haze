@@ -400,72 +400,48 @@ InputSpillStore::bind_name(const std::string &name, std::vector<DevAddr> &&addrs
 }
 
 std::expected<InputSpillStore::NamedResidues, HazeInternalError>
-InputSpillStore::take_named(const std::string &name) noexcept {
+InputSpillStore::read_named(const std::string &name) const noexcept {
     try {
+        const auto fail = [&](HazeInternalError err, const std::string &why) {
+            record_internal_error(err,
+                                  ("InputSpillStore::read_named('" + name + "'): " + why).c_str());
+            return std::unexpected(err);
+        };
         HazeLockGuard lock(mutex_);
-        if (!active_) {
-            record_internal_error(HazeInternalError::SpillIoFailed,
-                                  "InputSpillStore::take_named: store not active");
-            return std::unexpected(HazeInternalError::SpillIoFailed);
-        }
-        if (!is_single_path_component(name)) {
-            std::ostringstream body;
-            body << "InputSpillStore::take_named: name is not a single path component: '" << name
-                 << "'";
-            record_internal_error(HazeInternalError::SpillIoFailed, body.str().c_str());
-            return std::unexpected(HazeInternalError::SpillIoFailed);
-        }
-        auto it = named_records_.find(name);
-        if (it == named_records_.end()) {
-            std::ostringstream body;
-            body << "InputSpillStore::take_named('" << name << "'): unknown name";
-            record_internal_error(HazeInternalError::SpillRecordMissing, body.str().c_str());
-            return std::unexpected(HazeInternalError::SpillRecordMissing);
-        }
-        const std::vector<Record> recs = it->second;
-        // Read every residue before touching disk state: a read failure leaves the
-        // record untouched and retriable, since nothing about it has been consumed yet.
+        if (!active_)
+            return fail(HazeInternalError::SpillIoFailed, "store not active");
+        if (!is_single_path_component(name))
+            return fail(HazeInternalError::SpillIoFailed, "name is not a single path component");
+        const auto it = named_records_.find(name);
+        if (it == named_records_.end())
+            return fail(HazeInternalError::SpillRecordMissing, "unknown name");
+        const std::vector<Record> &recs = it->second;
+        if (recs.empty())
+            return fail(HazeInternalError::SpillRecordMissing, "name bound to no residue");
         std::vector<std::vector<uint64_t>> residues;
         residues.reserve(recs.size());
         for (std::size_t i = 0; i < recs.size(); ++i) {
             std::vector<uint64_t> residue;
             if (!read_residue_file(name_record_path_locked(name, i), recs[i].ring_dim, residue)) {
-                std::ostringstream body;
-                body << "InputSpillStore::take_named('" << name << "'): residue " << i
-                     << " read failed";
-                record_internal_error(HazeInternalError::SpillIoFailed, body.str().c_str());
-                return std::unexpected(HazeInternalError::SpillIoFailed);
+                return fail(HazeInternalError::SpillIoFailed,
+                            "residue " + std::to_string(i) + " read failed");
             }
             residues.push_back(std::move(residue));
         }
-        // Every read succeeded: the record is retired unconditionally from here, even if
-        // a delete fails, so a retry can never see a half-deleted record as if it were
-        // still intact -- it gets an honest SpillRecordMissing instead.
-        std::vector<std::size_t> failed_indices;
-        for (std::size_t i = 0; i < recs.size(); ++i) {
-            std::error_code ec;
-            std::filesystem::remove(name_record_path_locked(name, i), ec);
-            if (ec)
-                failed_indices.push_back(i);
-        }
-        named_records_.erase(it);
-        if (!failed_indices.empty()) {
-            std::ostringstream body;
-            body << "InputSpillStore::take_named('" << name << "'): remove failed for residues [";
-            for (std::size_t j = 0; j < failed_indices.size(); ++j) {
-                if (j != 0)
-                    body << ", ";
-                body << failed_indices[j];
-            }
-            body << "]; record retired, data withheld";
-            record_internal_error(HazeInternalError::SpillIoFailed, body.str().c_str());
-            return std::unexpected(HazeInternalError::SpillIoFailed);
-        }
         return NamedResidues{.residues = std::move(residues), .format = recs.front().format};
     } catch (...) {
-        record_internal_error(HazeInternalError::SpillIoFailed, "InputSpillStore::take_named");
+        record_internal_error(HazeInternalError::SpillIoFailed, "InputSpillStore::read_named");
         return std::unexpected(HazeInternalError::SpillIoFailed);
     }
+}
+
+std::optional<niobium::fhetch::Format>
+InputSpillStore::named_format(const std::string &name) const noexcept {
+    HazeLockGuard lock(mutex_);
+    const auto it = named_records_.find(name);
+    if (it == named_records_.end() || it->second.empty())
+        return std::nullopt;
+    return it->second.front().format;
 }
 
 std::expected<void, HazeInternalError> InputSpillStore::declare(const std::string &name) noexcept {
@@ -515,9 +491,8 @@ void InputSpillStore::clear() noexcept {
     try {
         if (local_dir.empty())
             return;
-        // Recursive removal also sweeps any name-scoped snapshot a prior take_named left
-        // behind after its read succeeded but its own delete failed, which the per-file
-        // removal this replaces never reached.
+        // Recursive removal also sweeps any name-scoped snapshot whose own delete
+        // failed (clear_names), which per-file removal would never reach again.
         std::error_code ec;
         std::filesystem::remove_all(local_dir, ec);
         if (ec) {
