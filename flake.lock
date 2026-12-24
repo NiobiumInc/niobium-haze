@@ -20,10 +20,10 @@
     "niobium-fhetch-src": {
       "flake": false,
       "locked": {
-        "lastModified": 1796402761,
+        "lastModified": 1798074757,
         "ref": "refs/heads/main",
         "rev": "9f65868f7d4dc1477fa9f7e50821702bae48263b",
-        "revCount": 250,
+        "revCount": 284,
         "submodules": true,
         "type": "git",
         "url": "https://github.com/NiobiumInc/niobium-fhetch.git"
