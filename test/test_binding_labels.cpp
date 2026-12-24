@@ -238,7 +238,10 @@ TEST_CASE("binding labels: the refusals", "[integration]") {
         REQUIRE(hazeLabelInput(p.c0[0], "x", 0) == HAZE_ERROR_INVALID_VALUE);
         REQUIRE(hazeLabelInput(p.c0[0], "input:a b", 0) == HAZE_ERROR_INVALID_VALUE);
         REQUIRE(hazeLabelInput(p.c0[0], "input:", 0) == HAZE_ERROR_INVALID_VALUE);
-        REQUIRE(hazeLabelInput(p.c0[0], "key:galois:x", 0) == HAZE_ERROR_INVALID_VALUE);
+    }
+    SECTION("a name is the caller's: it takes any shape the label characters allow") {
+        REQUIRE(hazeLabelInput(p.c0[0], "key:galois:x", 0) == HAZE_SUCCESS);
+        REQUIRE(hazeLabelInput(p.c0[0], "input:batch:0", 0) == HAZE_SUCCESS);
     }
     SECTION("a big polynomial past what a record holds") {
         REQUIRE(hazeLabelInput(p.c0[0], "input:x", 65535) == HAZE_ERROR_INVALID_VALUE);
