@@ -161,10 +161,11 @@ HAZE_API hazeError_t hazeSetOutputMetadata(const void *ptr,
 // Binding labels: what each value a third party uploads or receives is, so that the written
 // program carries a binding record (<program>.nbbr) and output metadata (<program>.nbom) and its
 // runner can take inputs and keys by label and return outputs by label (niobium-fhetch's
-// BINDING_RECORD.md). A label is a kind prefix and a name: "input:<name>", "key:relin",
-// "key:galois:<g>", "const:<name>" or "output:<name>". An object's big polynomials are numbered
-// as BINDING_RECORD.md's Object layout says: a ciphertext's component c is big polynomial c, a
-// key's digit j has its b at 2j and its a at 2j + 1.
+// BINDING_RECORD.md). A label is a kind prefix and a name: "input:<name>", "key:<name>",
+// "const:<name>" or "output:<name>". The name is the caller's and means nothing beyond its kind
+// (BINDING_RECORD.md gives the names a recorder conventionally uses for keys). An object's big
+// polynomials are numbered as BINDING_RECORD.md's Object layout says: a ciphertext's component c
+// is big polynomial c, a key's digit j has its b at 2j and its a at 2j + 1.
 //
 // hazeLabelInput names the trace input of the upload hazeInputGroupName names for `ptr` (every
 // residue of one hazeMemcpyMrp upload or hazeDeclareMrp; a plain hazeMemcpy makes no group, so its
